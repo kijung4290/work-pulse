@@ -23,7 +23,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 REPOSITORY = os.environ.get("WORKPULSE_REPO", "kijung4290/work-pulse")
 API_BASE = f"https://api.github.com/repos/{REPOSITORY}"
 SITE_BASE = f"https://github.com/{REPOSITORY}"

@@ -3,6 +3,7 @@
     view: "overview",
     scope: "daily",
     date: "",
+    today: "",
     categories: [],
     smtpPresets: {},
     settings: null,
@@ -31,7 +32,7 @@
     el.classList.toggle("error", isError);
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
   }
 
   async function api(path, opts = {}) {
@@ -46,7 +47,16 @@
     return data;
   }
 
-  function switchView(viewName) {
+  function shiftDate(dateStr, deltaDays) {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function switchView(viewName, subTab = null) {
     state.view = viewName;
     $$(".nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === viewName);
@@ -58,17 +68,29 @@
       loadEmailPreview();
       loadMailLogs();
     } else if (viewName === "settings") {
+      if (subTab) switchSettingsTab(subTab);
       loadRules();
     }
   }
 
-  // --- Status & Live Ticker ---
+  function switchBreakdownTab(tabName) {
+    $$("[data-bktab]").forEach((btn) => btn.classList.toggle("active", btn.dataset.bktab === tabName));
+    $$(".bk-panel").forEach((p) => p.classList.toggle("active", p.id === `bk-${tabName}`));
+  }
+
+  function switchSettingsTab(tabName) {
+    $$("[data-stab]").forEach((btn) => btn.classList.toggle("active", btn.dataset.stab === tabName));
+    $$(".stab-panel").forEach((p) => p.classList.toggle("active", p.id === `stab-${tabName}`));
+  }
+
+  // --- Status & Live Indicator ---
   async function refreshStatus() {
     try {
       const data = await api("/api/status");
       state.categories = data.categories || [];
       state.smtpPresets = data.smtp_presets || {};
       state.paused = Boolean(data.paused);
+      state.today = data.today;
 
       if (!state.date) {
         state.date = data.today;
@@ -90,45 +112,31 @@
     const stateLbl = $("#railStateLabel");
     const appEl = $("#railLiveApp");
     const btnToggle = $("#btnToggleTracking");
-    const tag = $("#tickerTag");
-    const ticker = $("#tickerText");
 
     dot.classList.remove("paused", "idle");
-    tag.classList.remove("paused");
 
     if (paused || live?.status === "paused") {
       dot.classList.add("paused");
-      tag.classList.add("paused");
-      stateLbl.textContent = "기록 잠시 멈춤";
-      appEl.textContent = "다시 시작하면 흐름을 기록합니다";
-      btnToggle.textContent = "기록 다시 시작";
-      tag.textContent = "PAUSED";
-      ticker.textContent = "현재 업무 흐름 기록을 잠시 멈춰 두었습니다.";
+      stateLbl.textContent = "잠시 멈춤";
+      appEl.textContent = "기록을 멈춰 두었습니다";
+      btnToggle.textContent = "재개";
       return;
     }
 
-    btnToggle.textContent = "잠시 멈추기";
+    btnToggle.textContent = "멈추기";
     if (live?.status === "idle") {
       dot.classList.add("idle");
       stateLbl.textContent = "휴식 · 오프라인";
       appEl.textContent = live.work_item || "PC 미사용 중";
-      tag.textContent = "REST";
-      ticker.textContent = `휴식 또는 PC 밖 업무 중 (${live.idle_sec || 0}초)`;
     } else if (live?.status === "excluded") {
       stateLbl.textContent = "민감 창 보호 중";
       appEl.textContent = "기록 제외 규칙 적용됨";
-      tag.textContent = "SAFE";
-      ticker.textContent = "개인정보 보호 필터가 적용된 창이어서 기록하지 않고 있습니다.";
     } else if (live?.app_display) {
       stateLbl.textContent = "흐름 기록 중";
-      appEl.textContent = `${live.app_display} · ${live.category}`;
-      tag.textContent = "LIVE";
-      ticker.textContent = `지금 집중 중: [${live.category}] ${live.app_display} — ${live.work_item}`;
+      appEl.textContent = `${live.app_display} · ${live.work_item}`;
     } else {
       stateLbl.textContent = "흐름 기록 중";
-      appEl.textContent = "활성 창 감지 중…";
-      tag.textContent = "LIVE";
-      ticker.textContent = "나의 업무 리듬을 조용히 기록하고 있습니다…";
+      appEl.textContent = "현재 창 확인 중…";
     }
   }
 
@@ -136,13 +144,13 @@
     const rail = $("#railScheduleInfo");
     const bar = $("#nextRunInfo");
     if (!sched || !sched.enabled) {
-      rail.textContent = "회고 메일 예약: 꺼짐";
+      rail.textContent = "회고 메일: 꺼짐";
       bar.textContent = "다음 예약 발송: 비활성화됨 (예약 켜기를 활성화하고 저장해 주세요)";
       return;
     }
     const scopeKo = sched.scope === "weekly" ? "주간" : "일간";
     const nextTxt = sched.next_run || "예정 없음";
-    rail.textContent = `회고 메일(${scopeKo}): ${nextTxt}`;
+    rail.textContent = `메일(${scopeKo}): ${nextTxt.slice(5)}`;
     bar.innerHTML = `다음 자동 발송 예정: <strong class="mono">${esc(nextTxt)}</strong> (${scopeKo} 돌아보기)` +
       (sched.last_error ? ` · <span style="color:#DC2626">최근 오류: ${esc(sched.last_error)}</span>` : "");
   }
@@ -162,9 +170,9 @@
     $("#btnInstallUpdate").classList.toggle("hidden", !(hasUpdate && upd.can_auto_install));
 
     if (hasUpdate) {
-      $("#updateBannerTitle").textContent = `새 버전 v${upd.latest_version} 출시`;
+      $("#updateBannerTitle").textContent = `새 버전 v${upd.latest_version}이 나왔어요`;
       $("#updateBannerSub").textContent = upd.can_auto_install
-        ? "GitHub 릴리스에서 설치 파일을 내려받아 자동으로 업데이트합니다."
+        ? "클릭 한 번으로 기존 기록을 유지한 채 안전하게 업데이트합니다."
         : "GitHub 릴리스 페이지에서 새 버전을 확인할 수 있습니다.";
       $("#linkBannerRelease").href = upd.release_url || upd.repo_url;
       $("#btnBannerInstall").classList.toggle("hidden", !upd.can_auto_install);
@@ -213,7 +221,7 @@
     wrap.dataset.populated = "1";
   }
 
-  // --- Report Data & Overview Rendering ---
+  // --- Report Data & Overview ---
   async function loadReport() {
     if (!state.date) return;
     try {
@@ -231,7 +239,7 @@
   }
 
   function renderOverview(a) {
-    const scopeKo = state.scope === "weekly" ? "최근 7일 업무 돌아보기" : "오늘의 업무 돌아보기";
+    const scopeKo = state.scope === "weekly" ? "최근 7일 돌아보기" : "오늘의 업무 돌아보기";
     const dateRange = a.start_date === a.end_date ? a.start_date : `${a.start_date} ~ ${a.end_date}`;
     $("#briefPeriodEyebrow").textContent = `${scopeKo} · ${dateRange}`;
     $("#briefHeadline").textContent = a.summary_headline;
@@ -244,16 +252,25 @@
       compPill.classList.add("hidden");
     }
 
-    $("#briefBullets").innerHTML = (a.summary_bullets || [])
-      .map((b) => `<li>${esc(b)}</li>`)
-      .join("");
+    // Compact summary sub metadata line
+    const subItems = [];
+    if (a.first_active && a.first_active !== "-") {
+      subItems.push(`업무 시간대 ${a.first_active} ~ ${a.last_active}`);
+    }
+    if (a.total_idle_sec >= 60) {
+      subItems.push(`휴식·오프라인 ${a.total_idle_text}`);
+    }
+    if (a.top_work_items?.length) {
+      subItems.push(`가장 오래 본 작업: ${a.top_work_items[0].work_item} (${a.top_work_items[0].duration_text})`);
+    }
+    $("#summarySubRow").innerHTML = subItems.map((s) => `<span>${esc(s)}</span>`).join("");
 
-    // Self-Check 4 KPIs
+    // 4 Calm KPIs
     const gc = a.goal_check || {};
     const rh = a.rhythm || {};
     const eng = a.engagement || {};
 
-    $("#kpiGoalTarget").textContent = `(목표 ${gc.goal_target_text || "-"})`;
+    $("#kpiGoalTarget").textContent = `목표 ${gc.goal_target_text || "-"}`;
     $("#kpiGoalPct").textContent = `${gc.goal_progress_pct ?? 0}%`;
     $("#kpiGoalBar").style.width = `${Math.min(100, gc.goal_progress_pct || 0)}%`;
     const offSub = gc.offline_total_min > 0 ? ` + 오프라인 ${gc.offline_total_text}` : "";
@@ -268,15 +285,11 @@
     $("#kpiEngagePct").textContent = eng.active_input_ratio != null ? `${eng.active_input_ratio}%` : "-";
     $("#kpiCoreRatio").textContent = `핵심 업무 ${gc.core_ratio_pct ?? 0}% (목표 ${gc.core_ratio_goal_pct ?? 65}%)`;
 
-    // Coaching Tips Strip
-    const strip = $("#coachingStrip");
+    // Coaching Tips & Top Focus Blocks
     const tips = a.coaching_tips || [];
-    if (tips.length) {
-      $("#coachingList").innerHTML = tips.map((t) => `<li>${esc(t)}</li>`).join("");
-      strip.classList.remove("hidden");
-    } else {
-      strip.classList.add("hidden");
-    }
+    $("#coachingList").innerHTML = tips.length
+      ? tips.map((t) => `<li>${esc(t)}</li>`).join("")
+      : '<li class="muted">활동이 쌓이면 나만의 업무 리듬 팁을 보여드려요.</li>';
 
     renderHourlyRibbon(a.hourly, a.categories);
     renderCategoryBars(a.categories);
@@ -285,7 +298,7 @@
     renderFocusBlocks(a.focus_blocks);
   }
 
-  // --- Reflection & Offline Work ---
+  // --- Reflection & Offline ---
   function renderReflection(ref) {
     const r = ref || { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [], updated_at: "" };
     state.reflection = {
@@ -297,7 +310,7 @@
     $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
     $("#refDoneWell").value = state.reflection.done_well;
     $("#refTomorrowFirst").value = state.reflection.tomorrow_first;
-    $("#refSavedStamp").textContent = r.updated_at ? `마지막 저장: ${r.updated_at}` : "";
+    $("#refSavedStamp").textContent = r.updated_at ? `저장됨 ${r.updated_at.slice(11, 16)}` : "";
     renderOfflineChips();
   }
 
@@ -305,7 +318,7 @@
     const wrap = $("#offlineChips");
     const list = state.reflection.offline_activities || [];
     if (!list.length) {
-      wrap.innerHTML = '<span class="card-sub">추가된 오프라인 업무가 없습니다. (회의·상담·외근 등을 입력해 보세요)</span>';
+      wrap.innerHTML = '<span class="card-sub">위 버튼으로 회의·상담 시간을 한 번에 더할 수 있어요.</span>';
       return;
     }
     wrap.innerHTML = list.map((item, idx) => `
@@ -317,8 +330,7 @@
 
     $$(".btn-del-off").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.idx);
-        state.reflection.offline_activities.splice(idx, 1);
+        state.reflection.offline_activities.splice(Number(btn.dataset.idx), 1);
         renderOfflineChips();
       });
     });
@@ -332,14 +344,14 @@
       body: JSON.stringify(state.reflection),
     });
     renderReflection(res.reflection);
-    showToast("오늘의 셀프 회고와 오프라인 업무를 저장했습니다.");
+    showToast("오늘의 셀프 회고를 저장했습니다.");
     await loadReport();
   }
 
   // --- Ribbon, Bars, Tables ---
   function renderHourlyRibbon(hourly, categories) {
     const legend = $("#categoryLegend");
-    legend.innerHTML = (categories || []).slice(0, 6).map((c) => `
+    legend.innerHTML = (categories || []).slice(0, 5).map((c) => `
       <span class="legend-chip">
         <span class="legend-swatch" style="background:${esc(c.color)}"></span>
         <span>${esc(c.category)}</span>
@@ -396,8 +408,8 @@
       .map((s) => `${s.category}(${Math.max(1, Math.round(s.seconds / 60))}분)`)
       .join(" · ");
     const swTxt = h.switches ? ` · 전환 ${h.switches}회` : "";
-    const docTxt = h.top_item ? ` — 주요 작업: 「${h.top_item}」` : "";
-    $("#inspText").textContent = `총 ${h.duration_text} 작업${swTxt} · ${segDesc}${docTxt}`;
+    const docTxt = h.top_item ? ` — ${h.top_item}` : "";
+    $("#inspText").textContent = `${h.duration_text}${swTxt} · ${segDesc}${docTxt}`;
   }
 
   function renderCategoryBars(cats) {
@@ -421,7 +433,7 @@
           <div class="bar-track">
             <div class="bar-fill" style="width:${Math.max(3, c.percent)}%;background:${esc(c.color)}"></div>
           </div>
-          ${topTxt ? `<div class="bar-sub">주요: ${esc(topTxt)}</div>` : ""}
+          ${topTxt ? `<div class="bar-sub">${esc(topTxt)}</div>` : ""}
         </div>
       `;
     }).join("");
@@ -449,14 +461,13 @@
   function renderTopWorkTable(items) {
     const body = $("#topWorkBody");
     if (!items || !items.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty-state">기록된 주요 작업 문서가 아직 없습니다.</td></tr>';
+      body.innerHTML = '<tr><td colspan="4" class="empty-state">기록된 주요 작업 문서가 아직 없습니다.</td></tr>';
       return;
     }
-    body.innerHTML = items.map((w, idx) => `
+    body.innerHTML = items.slice(0, 10).map((w, idx) => `
       <tr>
         <td class="mono muted">${idx + 1}</td>
-        <td class="work-title-cell" title="${esc(w.work_item)}">${esc(w.work_item)}</td>
-        <td>${esc(w.app_display)}</td>
+        <td class="work-title-cell" title="${esc(w.work_item)}">${esc(w.work_item)} <span class="muted" style="font-size:11.5px;">· ${esc(w.app_display)}</span></td>
         <td><span class="cat-chip"><span class="cat-dot" style="background:${esc(w.color)}"></span>${esc(w.category)}</span></td>
         <td class="num mono"><strong>${esc(w.duration_text)}</strong></td>
       </tr>
@@ -466,22 +477,21 @@
   function renderFocusBlocks(blocks) {
     const wrap = $("#focusBlockList");
     if (!blocks || !blocks.length) {
-      wrap.innerHTML = '<div class="empty-state">연속 집중 구간이 3분 이상 쌓이면 자동으로 표시됩니다.</div>';
+      wrap.innerHTML = '<div class="empty-state">연속 집중 구간이 쌓이면 표시됩니다.</div>';
       return;
     }
-    wrap.innerHTML = blocks.map((b) => `
+    wrap.innerHTML = blocks.slice(0, 3).map((b) => `
       <div class="focus-item" style="border-left-color:${esc(b.color)}">
         <div class="focus-item-head">
-          <span class="mono">${esc(b.start_time)} ~ ${esc(b.end_time)}</span>
+          <span class="mono">${esc(b.start_time)} ~ ${esc(b.end_time)} · ${esc(b.category)}</span>
           <strong>${esc(b.duration_text)}</strong>
         </div>
-        <div class="focus-item-title">${esc(b.main_item)}</div>
-        <div class="card-sub">${esc(b.category)}</div>
+        <div class="focus-item-title" title="${esc(b.main_item)}">${esc(b.main_item)}</div>
       </div>
     `).join("");
   }
 
-  // --- Timeline View ---
+  // --- Timeline ---
   function renderTimeline(timeline) {
     const body = $("#timelineBody");
     const q = ($("#timelineSearch").value || "").trim().toLowerCase();
@@ -509,7 +519,7 @@
         : `${s.duration_sec}초`;
       const reclassBtn = s.is_idle
         ? ""
-        : `<button type="button" class="btn-secondary btn-sm btn-reclassify" data-app="${esc(s.app_name)}" data-title="${esc(s.work_item)}" data-cat="${esc(s.category)}">분류 변경</button>`;
+        : `<button type="button" class="btn-secondary btn-sm btn-reclassify" data-app="${esc(s.app_name)}" data-title="${esc(s.work_item)}" data-cat="${esc(s.category)}">분류</button>`;
       const delBtn = `<button type="button" class="btn-danger-ghost btn-sm btn-del-session" data-id="${s.id}">삭제</button>`;
       return `
         <tr>
@@ -564,7 +574,7 @@
         }),
       });
       $("#ruleModal").classList.add("hidden");
-      showToast("분류 규칙을 저장하고 기존 기록에 반영했습니다.");
+      showToast("분류 규칙을 저장하고 즉시 반영했습니다.");
       await loadReport();
       await loadRules();
     } catch (err) {
@@ -578,7 +588,6 @@
     const s = data.settings;
     state.settings = s;
 
-    // Goals
     $("#goalFocusMin").value = s.goals?.daily_focus_goal_min ?? 240;
     $("#goalCorePct").value = s.goals?.core_ratio_goal_pct ?? 65;
     const coreWrap = $("#coreCategoryChecks");
@@ -587,7 +596,6 @@
       populateCoreCategoryChecks();
     }
 
-    // Profile & Tracking
     $("#profName").value = s.profile?.user_name || "";
     $("#profDept").value = s.profile?.department || "";
     $("#trackIdleMin").value = Math.max(1, Math.round((s.tracking?.idle_threshold_sec || 180) / 60));
@@ -595,12 +603,10 @@
     $("#chkAutoStart").checked = Boolean(s.tracking?.auto_start);
     $("#chkRecordTitles").checked = Boolean(s.tracking?.record_window_titles ?? true);
 
-    // Privacy
     $("#chkMaskPii").checked = Boolean(s.privacy?.mask_pii_in_titles ?? true);
     $("#privApps").value = (s.privacy?.excluded_apps || []).join("\n");
     $("#privKeywords").value = (s.privacy?.excluded_keywords || []).join("\n");
 
-    // Schedule
     const sc = s.schedule || {};
     $("#schedEnabled").checked = Boolean(sc.enabled);
     $("#schedTime").value = sc.send_time || "17:50";
@@ -611,7 +617,6 @@
       btn.classList.toggle("active", daySet.has(Number(btn.dataset.day)));
     });
 
-    // Mail
     const m = s.mail || {};
     selectSmtpPreset(m.preset || "gmail", false);
     $("#mailHost").value = m.smtp_host || "";
@@ -629,6 +634,10 @@
     $$(".preset-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === presetKey));
     const p = state.smtpPresets[presetKey] || state.smtpPresets.gmail || {};
     $("#smtpGuideBox").textContent = p.guide || "SMTP 서버 정보를 입력해 주세요.";
+    const adv = $("#smtpAdvancedDetails");
+    if (adv) {
+      adv.open = presetKey === "custom";
+    }
     if (overwriteFields && presetKey !== "custom") {
       $("#mailHost").value = p.smtp_host || "";
       $("#mailPort").value = p.smtp_port || 587;
@@ -647,7 +656,7 @@
       username: $("#mailUser").value.trim(),
       from_email: $("#mailUser").value.trim(),
       from_name: $("#mailFromName").value.trim() || "워크펄스 하루 회고",
-      to_emails: $("#mailTo").value.trim(),
+      to_emails: $("#mailTo").value.trim() || $("#mailUser").value.trim(),
       include_window_details: $("#mailIncludeDetails").checked,
     };
     const rawPw = $("#mailPass").value;
@@ -668,7 +677,7 @@
     $("#mailPass").value = "";
     $("#pwSavedBadge").classList.toggle("hidden", !res.settings?.mail?.has_password);
     renderSchedulerStatus(res.scheduler);
-    showToast("메일 및 예약 설정을 저장했습니다.");
+    showToast("메일 · 예약 설정을 저장했습니다.");
     loadEmailPreview();
   }
 
@@ -676,7 +685,7 @@
     try {
       const scope = $("#schedScope")?.value || state.scope;
       const data = await api(`/api/report/email-preview?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(scope)}`);
-      $("#previewSubject").textContent = `제목: ${data.subject}`;
+      $("#previewSubject").textContent = data.subject;
       $("#emailPreviewFrame").srcdoc = data.html_body;
     } catch (err) {
       $("#previewSubject").textContent = `미리보기 오류: ${err.message}`;
@@ -753,8 +762,14 @@
   $$(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
+  $$("[data-bktab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchBreakdownTab(btn.dataset.bktab));
+  });
+  $$("[data-stab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchSettingsTab(btn.dataset.stab));
+  });
 
-  $("#btnRailUpdate").addEventListener("click", () => switchView("settings"));
+  $("#btnRailUpdate").addEventListener("click", () => switchView("settings", "updates"));
 
   $$(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -764,10 +779,24 @@
     });
   });
 
-  $("#datePicker").addEventListener("change", (e) => {
-    state.date = e.target.value;
+  function setDateAndReload(newDate) {
+    state.date = newDate;
+    $("#datePicker").value = newDate;
     state.selectedHour = null;
     loadReport();
+  }
+
+  $("#datePicker").addEventListener("change", (e) => {
+    if (e.target.value) setDateAndReload(e.target.value);
+  });
+  $("#btnPrevDay").addEventListener("click", () => {
+    if (state.date) setDateAndReload(shiftDate(state.date, -1));
+  });
+  $("#btnNextDay").addEventListener("click", () => {
+    if (state.date) setDateAndReload(shiftDate(state.date, 1));
+  });
+  $("#btnToday").addEventListener("click", () => {
+    if (state.today) setDateAndReload(state.today);
   });
 
   $("#btnExportCsv").addEventListener("click", () => {
@@ -788,12 +817,23 @@
     }
   });
 
-  // Reflection interactions
+  // Reflection & 1-click offline presets
   $$(".mood-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = Number(btn.dataset.mood);
       state.reflection.mood = state.reflection.mood === m ? 0 : m;
       $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+    });
+  });
+
+  $$(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.reflection.offline_activities.push({
+        kind: btn.dataset.kind,
+        title: btn.dataset.title,
+        minutes: Number(btn.dataset.min) || 30,
+      });
+      renderOfflineChips();
     });
   });
 
@@ -894,34 +934,34 @@
     }
   });
 
-  $("#btnSaveGeneral").addEventListener("click", async () => {
+  $("#btnSaveProfile").addEventListener("click", async () => {
     try {
-      const res = await api("/api/settings", {
+      await api("/api/settings", {
         method: "PUT",
         body: JSON.stringify({
           profile: {
             user_name: $("#profName").value.trim(),
             department: $("#profDept").value.trim(),
           },
+        }),
+      });
+      showToast("내 정보를 저장했습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnSaveTrackingPrivacy").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
           tracking: {
             idle_threshold_sec: Math.max(60, (Number($("#trackIdleMin").value) || 3) * 60),
             poll_interval_sec: Math.max(1, Math.min(10, Number($("#trackPollSec").value) || 2)),
             auto_start: $("#chkAutoStart").checked,
             record_window_titles: $("#chkRecordTitles").checked,
           },
-        }),
-      });
-      showToast(res.autostart_message || "일반 설정을 저장했습니다.");
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  $("#btnSavePrivacy").addEventListener("click", async () => {
-    try {
-      await api("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({
           privacy: {
             mask_pii_in_titles: $("#chkMaskPii").checked,
             excluded_apps: splitList($("#privApps").value),
@@ -929,7 +969,7 @@
           },
         }),
       });
-      showToast("개인정보 보호 필터를 저장했습니다.");
+      showToast(res.autostart_message || "실행 · 개인정보 설정을 저장했습니다.");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1004,7 +1044,6 @@
     setInterval(refreshStatus, 3000);
     setInterval(() => {
       if (state.view === "overview" || state.view === "timeline") {
-        // 입력 중 덮어쓰기 방지: 회고 입력칸에 포커스가 없을 때만 자동 새로고침
         const activeId = document.activeElement?.id || "";
         if (!["refDoneWell", "refTomorrowFirst", "offTitle"].includes(activeId)) {
           loadReport();

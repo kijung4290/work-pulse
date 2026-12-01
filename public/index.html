@@ -3,83 +3,88 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>워크펄스(WorkPulse) · 내 업무 돌아보기</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='2' y='2' width='32' height='32' rx='9' fill='%231D4ED8'/%3E%3Cpath d='M8 20H13L16 11L20 25L24 15H28' stroke='%23FFFFFF' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='27' cy='9' r='3' fill='%2334D399'/%3E%3C/svg%3E">
+  <title>워크펄스 · 내 업무 돌아보기</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='2' y='2' width='32' height='32' rx='9' fill='%232563EB'/%3E%3Cpath d='M8 20H13L16 11L20 25L24 15H28' stroke='%23FFFFFF' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='27' cy='9' r='3' fill='%2334D399'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css?v=__VERSION__">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Navigation Rail -->
+    <!-- Calm Light Sidebar -->
     <aside class="rail" id="sideRail">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 36 36" fill="none">
-            <rect x="2" y="2" width="32" height="32" rx="9" fill="#1D4ED8"/>
+            <rect x="2" y="2" width="32" height="32" rx="10" fill="#2563EB"/>
             <path d="M8 20H13L16 11L20 25L24 15H28" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="27" cy="9" r="3" fill="#34D399"/>
           </svg>
         </div>
         <div>
           <div class="brand-title">워크펄스</div>
-          <div class="brand-sub">내 업무 돌아보기 · 100% 로컬</div>
+          <div class="brand-sub">내 업무 돌아보기</div>
         </div>
-      </div>
-
-      <div class="live-box" id="railLiveBox">
-        <div class="live-box-head">
-          <span class="pulse-dot" id="railPulseDot"></span>
-          <span class="live-state-label" id="railStateLabel">흐름 기록 중</span>
-        </div>
-        <div class="live-box-app" id="railLiveApp">감지 대기 중…</div>
-        <button class="btn-ghost-sm" id="btnToggleTracking" type="button">잠시 멈추기</button>
       </div>
 
       <nav class="nav-list" aria-label="주 메뉴">
         <button class="nav-item active" data-view="overview" type="button">
-          <span class="nav-icon">◈</span>
+          <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
           <span>오늘 돌아보기</span>
         </button>
         <button class="nav-item" data-view="timeline" type="button">
-          <span class="nav-icon">☰</span>
+          <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h12M4 10h12M4 14h8" stroke-linecap="round"/></svg>
           <span>내 기록 · 타임라인</span>
         </button>
         <button class="nav-item" data-view="mail" type="button">
-          <span class="nav-icon">✉</span>
-          <span>내 메일로 회고 받기</span>
+          <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M3.5 6l6.5 4.8L16.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>메일 회고 받기</span>
         </button>
         <button class="nav-item" data-view="settings" type="button">
-          <span class="nav-icon">⚙</span>
-          <span>목표 · 환경설정</span>
+          <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="3"/><path d="M10 3v1.5M10 15.5V17M3 10h1.5M15.5 10H17M5.05 5.05l1.06 1.06M13.89 13.89l1.06 1.06M14.95 5.05l-1.06 1.06M6.11 13.89l-1.06 1.06" stroke-linecap="round"/></svg>
+          <span>목표 · 설정</span>
         </button>
       </nav>
 
-      <div class="rail-footer">
-        <div class="sched-mini" id="railScheduleInfo">회고 메일 예약: 꺼짐</div>
-        <button class="version-pill" id="btnRailUpdate" type="button">
-          <span id="railVersionText">v__VERSION__</span>
-          <span class="update-badge hidden" id="railUpdateBadge">업데이트</span>
-        </button>
+      <!-- Compact Live Recording Card -->
+      <div class="rail-bottom">
+        <div class="live-card" id="railLiveBox">
+          <div class="live-card-top">
+            <span class="pulse-dot" id="railPulseDot"></span>
+            <span class="live-state-label" id="railStateLabel">흐름 기록 중</span>
+            <button class="btn-link-xs" id="btnToggleTracking" type="button">멈추기</button>
+          </div>
+          <div class="live-card-app" id="railLiveApp">현재 창 확인 중…</div>
+        </div>
+
+        <div class="rail-meta">
+          <div class="sched-mini" id="railScheduleInfo">회고 메일: 꺼짐</div>
+          <button class="version-chip" id="btnRailUpdate" type="button">
+            <span id="railVersionText">v__VERSION__</span>
+            <span class="update-dot hidden" id="railUpdateBadge">NEW</span>
+          </button>
+        </div>
       </div>
     </aside>
 
     <!-- Main Workspace -->
     <main class="workspace">
-      <!-- Top Context Bar -->
+      <!-- Clean Top Header -->
       <header class="topbar">
-        <div class="topbar-left">
-          <div class="live-ticker" id="liveTicker">
-            <span class="ticker-tag" id="tickerTag">LIVE</span>
-            <span class="ticker-text" id="tickerText">나의 업무 리듬을 조용히 기록하고 있습니다…</span>
+        <div class="date-nav">
+          <div class="date-stepper">
+            <button type="button" class="icon-btn" id="btnPrevDay" title="이전 날짜" aria-label="이전 날짜">‹</button>
+            <input type="date" id="datePicker" class="date-input" aria-label="날짜 선택">
+            <button type="button" class="icon-btn" id="btnNextDay" title="다음 날짜" aria-label="다음 날짜">›</button>
           </div>
-        </div>
-        <div class="topbar-controls">
+          <button type="button" class="btn-soft-sm" id="btnToday">오늘</button>
           <div class="seg-control" role="group" aria-label="조회 기간">
             <button class="seg-btn active" data-scope="daily" type="button">일간</button>
             <button class="seg-btn" data-scope="weekly" type="button">최근 7일</button>
           </div>
-          <input type="date" id="datePicker" class="date-input" aria-label="날짜 선택">
-          <button class="btn-secondary" id="btnExportCsv" type="button">CSV 저장</button>
-          <button class="btn-primary" id="btnQuickSendMail" type="button">내 메일로 지금 받기</button>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn-secondary btn-sm" id="btnExportCsv" type="button">CSV 내보내기</button>
+          <button class="btn-primary btn-sm" id="btnQuickSendMail" type="button">내 메일로 지금 받기</button>
         </div>
       </header>
 
@@ -87,92 +92,172 @@
       <div class="update-banner hidden" id="updateBanner">
         <div class="update-banner-text">
           <strong id="updateBannerTitle">새 버전이 출시되었습니다.</strong>
-          <span id="updateBannerSub">GitHub 릴리스에서 안전하게 자동 업데이트할 수 있습니다.</span>
+          <span id="updateBannerSub">클릭 한 번으로 안전하게 자동 업데이트할 수 있습니다.</span>
         </div>
         <div class="update-banner-actions">
           <button class="btn-primary btn-sm" id="btnBannerInstall" type="button">지금 업데이트</button>
-          <a class="btn-secondary btn-sm" id="linkBannerRelease" href="#" target="_blank" rel="noopener">릴리스 보기</a>
+          <a class="btn-secondary btn-sm" id="linkBannerRelease" href="#" target="_blank" rel="noopener">변경 내역</a>
         </div>
       </div>
 
       <!-- VIEW 1: OVERVIEW (오늘 돌아보기) -->
       <section class="view active" id="view-overview">
-        <!-- Hero Self-Check Brief Card -->
-        <article class="card hero-brief">
-          <div class="hero-brief-main">
+        <!-- Hero Summary + 4 Calm Metrics -->
+        <article class="card summary-card">
+          <div class="summary-top">
             <div class="eyebrow-row">
               <span class="eyebrow" id="briefPeriodEyebrow">오늘의 업무 돌아보기</span>
               <span class="comp-pill hidden" id="comparisonPill"></span>
             </div>
             <h1 class="hero-headline" id="briefHeadline">오늘의 업무 흐름을 정리하고 있어요…</h1>
-            <ul class="brief-bullets" id="briefBullets"></ul>
+            <div class="summary-sub-row" id="summarySubRow"></div>
           </div>
-          <div class="hero-metrics">
-            <div class="metric-tile primary">
-              <div class="metric-label">목표 달성률 <span class="metric-sub-inline" id="kpiGoalTarget"></span></div>
-              <div class="metric-value mono" id="kpiGoalPct">-</div>
+
+          <div class="kpi-strip">
+            <div class="kpi-cell">
+              <div class="kpi-head">
+                <span class="kpi-label">목표 달성률</span>
+                <span class="kpi-hint" id="kpiGoalTarget"></span>
+              </div>
+              <div class="kpi-num accent mono" id="kpiGoalPct">-</div>
               <div class="mini-progress"><div class="mini-progress-fill" id="kpiGoalBar" style="width:0%"></div></div>
-              <div class="metric-foot" id="kpiTotalWork">PC 작업 -</div>
+              <div class="kpi-foot" id="kpiTotalWork">PC 작업 -</div>
             </div>
-            <div class="metric-tile emerald">
-              <div class="metric-label">몰입 리듬</div>
-              <div class="metric-value" id="kpiRhythmGrade">-</div>
-              <div class="metric-foot" id="kpiDeepWork">깊은 집중(20분+) -</div>
+
+            <div class="kpi-cell">
+              <div class="kpi-head">
+                <span class="kpi-label">몰입 리듬</span>
+              </div>
+              <div class="kpi-num emerald" id="kpiRhythmGrade">-</div>
+              <div class="kpi-foot" id="kpiDeepWork">깊은 집중(20분+) -</div>
             </div>
-            <div class="metric-tile">
-              <div class="metric-label">나만의 골든타임</div>
-              <div class="metric-value mono sm" id="kpiGoldenHour">-</div>
-              <div class="metric-foot" id="kpiSwitches">전환 -회/시간</div>
+
+            <div class="kpi-cell">
+              <div class="kpi-head">
+                <span class="kpi-label">나만의 골든타임</span>
+              </div>
+              <div class="kpi-num mono sm" id="kpiGoldenHour">-</div>
+              <div class="kpi-foot" id="kpiSwitches">전환 -회/h</div>
             </div>
-            <div class="metric-tile">
-              <div class="metric-label">적극 편집 비중</div>
-              <div class="metric-value mono" id="kpiEngagePct">-</div>
-              <div class="metric-foot" id="kpiCoreRatio">핵심 업무 -%</div>
+
+            <div class="kpi-cell">
+              <div class="kpi-head">
+                <span class="kpi-label">적극 편집 비중</span>
+              </div>
+              <div class="kpi-num mono" id="kpiEngagePct">-</div>
+              <div class="kpi-foot" id="kpiCoreRatio">핵심 업무 -%</div>
             </div>
           </div>
         </article>
 
-        <!-- Self-Coaching Tips Strip -->
-        <article class="coaching-strip hidden" id="coachingStrip">
-          <div class="coaching-head">스스로 점검하는 오늘의 업무 리듬 포인트</div>
-          <ul class="coaching-list" id="coachingList"></ul>
-        </article>
-
-        <!-- Daily Self-Reflection & Offline Work Card -->
-        <article class="card reflection-card">
-          <div class="card-head">
-            <div>
-              <h2>오늘의 셀프 회고 & 오프라인 업무 기록</h2>
-              <p class="card-sub">회의·상담·외근처럼 PC 밖에서 보낸 시간과 오늘의 한 줄 회고를 남기면 내 메일 정리본에 함께 담깁니다.</p>
+        <!-- Row 2: 24h Flow Ribbon + Self-Coaching & Focus -->
+        <div class="overview-mid">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>시간대별 집중 흐름</h2>
+                <p class="card-sub">막대에 마우스를 올리면 시간별 주요 작업과 전환 횟수가 나타납니다.</p>
+              </div>
+              <div class="legend-inline" id="categoryLegend"></div>
             </div>
-            <span class="saved-stamp" id="refSavedStamp"></span>
-          </div>
+            <div class="hourly-ribbon" id="hourlyRibbon" role="list"></div>
+            <div class="ribbon-inspector" id="ribbonInspector">
+              <span class="inspector-time mono" id="inspHour">--시</span>
+              <span class="inspector-summary" id="inspText">시간대 막대를 선택하면 상세 흐름을 보여드립니다.</span>
+            </div>
+          </article>
 
-          <div class="reflection-grid">
-            <div class="reflection-left">
+          <article class="card insights-card">
+            <div class="card-head">
+              <div>
+                <h2>오늘의 점검 포인트</h2>
+                <p class="card-sub">내 흐름을 바탕으로 정리한 코칭 팁</p>
+              </div>
+            </div>
+            <ul class="coaching-list" id="coachingList"></ul>
+            <div class="focus-mini-head">가장 몰입한 구간</div>
+            <div class="focus-list" id="focusBlockList"></div>
+          </article>
+        </div>
+
+        <!-- Row 3: Tabbed Breakdown (Left) + Quick Self-Reflection (Right) -->
+        <div class="overview-bottom">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>어디에 시간을 썼나요?</h2>
+                <p class="card-sub">탭을 눌러 유형·프로그램·문서 단위로 살펴보세요.</p>
+              </div>
+              <div class="pill-tabs" role="tablist" aria-label="분석 보기 전환">
+                <button type="button" class="pill-tab active" data-bktab="categories">업무 유형</button>
+                <button type="button" class="pill-tab" data-bktab="programs">프로그램</button>
+                <button type="button" class="pill-tab" data-bktab="works">주요 작업</button>
+              </div>
+            </div>
+
+            <div class="bk-panel active" id="bk-categories">
+              <div class="bar-list" id="categoryList"></div>
+            </div>
+            <div class="bk-panel" id="bk-programs">
+              <div class="bar-list" id="programList"></div>
+            </div>
+            <div class="bk-panel" id="bk-works">
+              <div class="work-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:30px">#</th>
+                      <th>작업 내용</th>
+                      <th>분류</th>
+                      <th class="num">시간</th>
+                    </tr>
+                  </thead>
+                  <tbody id="topWorkBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </article>
+
+          <!-- Compact Inviting Self-Reflection & 1-Click Offline Card -->
+          <article class="card reflection-card">
+            <div class="card-head">
+              <div>
+                <h2>오늘의 셀프 회고</h2>
+                <p class="card-sub">10초 메모와 PC 밖 업무가 내 메일 정리본에 함께 담깁니다.</p>
+              </div>
+              <span class="saved-stamp" id="refSavedStamp"></span>
+            </div>
+
+            <div class="ref-stack">
               <div class="field">
-                <label>오늘의 컨디션 · 업무 만족도</label>
+                <label>오늘 컨디션 · 만족도</label>
                 <div class="mood-row" id="moodRow">
                   <button type="button" class="mood-btn" data-mood="1">1 지침</button>
                   <button type="button" class="mood-btn" data-mood="2">2 버거움</button>
-                  <button type="button" class="mood-btn" data-mood="3">3 무난함</button>
+                  <button type="button" class="mood-btn" data-mood="3">3 무난</button>
                   <button type="button" class="mood-btn" data-mood="4">4 만족</button>
-                  <button type="button" class="mood-btn" data-mood="5">5 최고 몰입</button>
+                  <button type="button" class="mood-btn" data-mood="5">5 최고</button>
                 </div>
               </div>
-              <div class="field">
-                <label for="refDoneWell">오늘 잘한 점 · 돌아보기 한 줄</label>
-                <textarea id="refDoneWell" class="textarea-input" rows="2" placeholder="예: 오전에 미뤄둔 결과보고서 초안을 끝내서 마음이 한결 가벼웠다."></textarea>
-              </div>
-              <div class="field">
-                <label for="refTomorrowFirst">내일 출근 후 가장 먼저 할 일 (Next Action)</label>
-                <input type="text" id="refTomorrowFirst" class="text-input" placeholder="예: 9시 30분 전까지 예산 집행표 검수 마무리하기">
-              </div>
-            </div>
 
-            <div class="reflection-right">
               <div class="field">
-                <label>PC 밖 오프라인 업무 더하기 (회의 · 상담 · 외근 · 전화)</label>
+                <label for="refDoneWell">오늘 잘한 점 · 돌아보기</label>
+                <textarea id="refDoneWell" class="textarea-input" rows="2" placeholder="예: 오전에 결과보고서 초안을 끝내서 마음이 가벼웠다."></textarea>
+              </div>
+
+              <div class="field">
+                <label for="refTomorrowFirst">내일 출근 후 가장 먼저 할 일</label>
+                <input type="text" id="refTomorrowFirst" class="text-input" placeholder="예: 9시 30분 전까지 예산 집행표 검수 마무리">
+              </div>
+
+              <div class="field">
+                <label>PC 밖 오프라인 업무 더하기</label>
+                <div class="quick-off-row">
+                  <button type="button" class="quick-chip" data-kind="회의" data-title="팀 회의" data-min="30">+ 회의 30분</button>
+                  <button type="button" class="quick-chip" data-kind="방문·대면상담" data-title="대면 상담" data-min="40">+ 상담 40분</button>
+                  <button type="button" class="quick-chip" data-kind="전화·조율" data-title="전화 조율" data-min="15">+ 전화 15분</button>
+                  <button type="button" class="quick-chip" data-kind="교육·외근" data-title="외근·출장" data-min="60">+ 외근 60분</button>
+                </div>
                 <div class="offline-adder">
                   <select id="offKind" class="select-input">
                     <option value="회의">회의</option>
@@ -181,92 +266,17 @@
                     <option value="교육·외근">교육·외근</option>
                     <option value="기타 업무">기타 업무</option>
                   </select>
-                  <input type="text" id="offTitle" class="text-input" placeholder="예: 사례관리 팀 회의">
-                  <input type="number" id="offMinutes" class="text-input mono" min="5" max="480" value="30" placeholder="분">
+                  <input type="text" id="offTitle" class="text-input" placeholder="직접 입력 (예: 사례회의)">
+                  <input type="number" id="offMinutes" class="text-input mono" min="5" max="480" value="30" aria-label="분">
                   <button type="button" class="btn-secondary btn-sm" id="btnAddOffline">추가</button>
                 </div>
+                <div class="offline-chips" id="offlineChips"></div>
               </div>
-              <div class="offline-chips" id="offlineChips"></div>
-              <div class="reflection-save-row">
-                <span class="card-sub">저장하면 목표 달성률과 메일 미리보기에 즉시 반영됩니다.</span>
+
+              <div class="ref-footer">
                 <button type="button" class="btn-primary" id="btnSaveReflection">오늘 회고 저장</button>
               </div>
             </div>
-          </div>
-        </article>
-
-        <!-- Signature Element: 24-Hour Interactive Activity Ribbon -->
-        <article class="card ribbon-card">
-          <div class="card-head">
-            <div>
-              <h2>시간대별 나의 집중 흐름 리본</h2>
-              <p class="card-sub">시간대를 클릭하거나 마우스를 올리면 해당 시간의 집중 작업과 창 전환 횟수를 확인할 수 있습니다.</p>
-            </div>
-            <div class="legend-inline" id="categoryLegend"></div>
-          </div>
-          <div class="hourly-ribbon" id="hourlyRibbon" role="list"></div>
-          <div class="ribbon-inspector" id="ribbonInspector">
-            <span class="inspector-time mono" id="inspHour">--시</span>
-            <span class="inspector-summary" id="inspText">시간대 막대를 선택하면 상세 흐름을 보여드립니다.</span>
-          </div>
-        </article>
-
-        <!-- Categories & Top Programs -->
-        <div class="grid-2">
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>업무 유형별 에너지 분배</h2>
-                <p class="card-sub">내가 지정한 핵심 업무에는 ‘핵심’ 배지가 표시됩니다.</p>
-              </div>
-            </div>
-            <div class="bar-list" id="categoryList"></div>
-          </article>
-
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>주로 사용한 프로그램</h2>
-                <p class="card-sub">PC 작업 시간 기준 상위 프로그램</p>
-              </div>
-            </div>
-            <div class="bar-list" id="programList"></div>
-          </article>
-        </div>
-
-        <!-- Top Work Items & Deep Focus Blocks -->
-        <div class="grid-2-wide">
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>시간을 가장 많이 쏟은 작업 Top 12</h2>
-                <p class="card-sub">오늘 내 에너지가 실제로 어디에 쓰였는지 문서·화면 단위로 확인합니다.</p>
-              </div>
-            </div>
-            <div class="work-table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="width:36px">#</th>
-                    <th>작업 내용 (문서 · 화면)</th>
-                    <th>프로그램</th>
-                    <th>분류</th>
-                    <th class="num">시간</th>
-                  </tr>
-                </thead>
-                <tbody id="topWorkBody"></tbody>
-              </table>
-            </div>
-          </article>
-
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>연속 집중 구간</h2>
-                <p class="card-sub">끊기지 않고 한 업무 흐름에 몰입했던 시간</p>
-              </div>
-            </div>
-            <div class="focus-list" id="focusBlockList"></div>
           </article>
         </div>
       </section>
@@ -277,7 +287,7 @@
           <div class="card-head">
             <div>
               <h2>내 작업 기록 타임라인</h2>
-              <p class="card-sub">모든 기록은 내 PC에만 저장되며, 남기고 싶지 않은 항목은 언제든 한 줄씩 삭제할 수 있습니다.</p>
+              <p class="card-sub">모든 기록은 내 PC에만 보관되며, 남기고 싶지 않은 항목은 언제든 한 줄씩 삭제할 수 있습니다.</p>
             </div>
             <div class="timeline-actions">
               <input type="search" id="timelineSearch" class="text-input" placeholder="프로그램·문서명 검색…">
@@ -297,11 +307,11 @@
               <thead>
                 <tr>
                   <th style="width:140px">시간대</th>
-                  <th style="width:90px">소요</th>
+                  <th style="width:92px">소요</th>
                   <th style="width:140px">프로그램</th>
                   <th style="width:135px">업무 분류</th>
                   <th>작업 내용 (창 제목)</th>
-                  <th style="width:165px">관리</th>
+                  <th style="width:160px">관리</th>
                 </tr>
               </thead>
               <tbody id="timelineBody"></tbody>
@@ -314,11 +324,12 @@
       <section class="view" id="view-mail">
         <div class="mail-layout">
           <div class="mail-forms">
+            <!-- Step 1: When -->
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>정기 회고 메일 예약</h2>
-                  <p class="card-sub">퇴근 무렵 내가 정한 요일과 시각에 하루 정리 메일을 내 메일함으로 받아봅니다.</p>
+                  <h2>1. 언제 받아볼까요?</h2>
+                  <p class="card-sub">퇴근 무렵 지정한 요일과 시각에 하루 정리 메일이 자동 도착합니다.</p>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="schedEnabled">
@@ -329,7 +340,7 @@
 
               <div class="form-grid">
                 <div class="field full">
-                  <label>발송 요일</label>
+                  <label>받는 요일</label>
                   <div class="day-pills" id="dayPills">
                     <button type="button" class="day-pill" data-day="0">월</button>
                     <button type="button" class="day-pill" data-day="1">화</button>
@@ -361,11 +372,12 @@
               <div class="next-run-bar" id="nextRunInfo">다음 예약 발송: 비활성화됨</div>
             </article>
 
+            <!-- Step 2: Which Email -->
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>내 메일 연동 (SMTP)</h2>
-                  <p class="card-sub">비밀번호는 Windows DPAPI로 이 PC 계정 전용 암호화 저장됩니다.</p>
+                  <h2>2. 어느 메일로 받을까요?</h2>
+                  <p class="card-sub">메일 서비스를 고르고 계정과 앱 비밀번호만 입력하면 끝납니다.</p>
                 </div>
               </div>
 
@@ -374,61 +386,69 @@
                 <button type="button" class="preset-btn" data-preset="naver">네이버 메일</button>
                 <button type="button" class="preset-btn" data-preset="daum">다음/카카오</button>
                 <button type="button" class="preset-btn" data-preset="outlook">Outlook</button>
-                <button type="button" class="preset-btn" data-preset="custom">직접 입력</button>
+                <button type="button" class="preset-btn" data-preset="custom">사내 SMTP</button>
               </div>
               <div class="guide-box" id="smtpGuideBox"></div>
 
               <div class="form-grid">
                 <div class="field">
-                  <label for="mailHost">SMTP 서버</label>
-                  <input type="text" id="mailHost" class="text-input mono" placeholder="smtp.gmail.com">
-                </div>
-                <div class="field">
-                  <label for="mailPort">포트 · 보안</label>
-                  <div class="inline-2">
-                    <input type="number" id="mailPort" class="text-input mono" value="587">
-                    <select id="mailSecurity" class="select-input">
-                      <option value="starttls">STARTTLS</option>
-                      <option value="ssl">SSL/TLS</option>
-                      <option value="none">없음</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="field">
                   <label for="mailUser">보내는 메일 계정</label>
                   <input type="email" id="mailUser" class="text-input" placeholder="myname@gmail.com">
                 </div>
                 <div class="field">
-                  <label for="mailPass">앱 비밀번호 <span class="badge-saved hidden" id="pwSavedBadge">저장됨</span></label>
-                  <input type="password" id="mailPass" class="text-input" placeholder="변경할 때만 입력 (16자리 앱 비밀번호)">
+                  <label for="mailPass">앱 비밀번호 <span class="badge-saved hidden" id="pwSavedBadge">암호화 저장됨</span></label>
+                  <input type="password" id="mailPass" class="text-input" placeholder="변경할 때만 입력 (16자리)">
                 </div>
                 <div class="field full">
-                  <label for="mailTo">회고 메일을 받을 내 이메일 (쉼표로 복수 입력 가능)</label>
-                  <input type="text" id="mailTo" class="text-input" placeholder="myname@gmail.com">
-                </div>
-                <div class="field">
-                  <label for="mailFromName">보내는 사람 표시명</label>
-                  <input type="text" id="mailFromName" class="text-input" placeholder="워크펄스 하루 회고">
-                </div>
-                <div class="field">
-                  <label class="check-inline" style="margin-top:26px;">
-                    <input type="checkbox" id="mailIncludeDetails" checked>
-                    <span>메일에 주요 문서·화면 목록 포함</span>
-                  </label>
+                  <label for="mailTo">회고 메일을 받을 내 이메일</label>
+                  <input type="text" id="mailTo" class="text-input" placeholder="myname@gmail.com (여러 개는 쉼표 구분)">
                 </div>
               </div>
 
+              <!-- Collapsible Advanced SMTP Fields -->
+              <details class="adv-details" id="smtpAdvancedDetails">
+                <summary>고급 서버 설정 (SMTP 주소 · 포트 · 표시명)</summary>
+                <div class="form-grid" style="margin-top:12px;">
+                  <div class="field">
+                    <label for="mailHost">SMTP 서버</label>
+                    <input type="text" id="mailHost" class="text-input mono" placeholder="smtp.gmail.com">
+                  </div>
+                  <div class="field">
+                    <label for="mailPort">포트 · 보안</label>
+                    <div class="inline-2">
+                      <input type="number" id="mailPort" class="text-input mono" value="587">
+                      <select id="mailSecurity" class="select-input">
+                        <option value="starttls">STARTTLS</option>
+                        <option value="ssl">SSL/TLS</option>
+                        <option value="none">없음</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="mailFromName">보내는 사람 표시명</label>
+                    <input type="text" id="mailFromName" class="text-input" placeholder="워크펄스 하루 회고">
+                  </div>
+                  <div class="field">
+                    <label class="check-inline" style="margin-top:26px;">
+                      <input type="checkbox" id="mailIncludeDetails" checked>
+                      <span>메일에 주요 문서·화면 목록 포함</span>
+                    </label>
+                  </div>
+                </div>
+              </details>
+
               <div class="form-actions">
-                <button type="button" class="btn-primary" id="btnSaveMail">메일 · 예약 설정 저장</button>
+                <button type="button" class="btn-primary" id="btnSaveMail">설정 저장</button>
                 <button type="button" class="btn-secondary" id="btnTestMail">테스트 메일 보내기</button>
-                <button type="button" class="btn-secondary" id="btnSendNowMail">지금 내 메일로 받기</button>
+                <button type="button" class="btn-secondary" id="btnSendNowMail">지금 바로 받기</button>
               </div>
             </article>
 
+            <!-- Delivery History -->
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>최근 메일 발송 이력</h2>
+                  <h2>최근 발송 이력</h2>
                   <p class="card-sub">예약 발송과 수동 발송 결과가 기록됩니다.</p>
                 </div>
               </div>
@@ -436,10 +456,10 @@
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th style="width:145px">발송 시각</th>
-                      <th style="width:72px">구분</th>
+                      <th style="width:140px">발송 시각</th>
+                      <th style="width:68px">구분</th>
                       <th>수신자 · 제목</th>
-                      <th style="width:80px">상태</th>
+                      <th style="width:78px">상태</th>
                     </tr>
                   </thead>
                   <tbody id="mailLogsBody"></tbody>
@@ -452,7 +472,7 @@
             <article class="card preview-card">
               <div class="card-head">
                 <div>
-                  <h2>내 메일함 도착 모습 미리보기</h2>
+                  <h2>3. 내 메일함 도착 모습</h2>
                   <p class="card-sub" id="previewSubject">제목 불러오는 중…</p>
                 </div>
                 <button type="button" class="btn-secondary btn-sm" id="btnRefreshPreview">새로고침</button>
@@ -463,168 +483,186 @@
         </div>
       </section>
 
-      <!-- VIEW 4: SETTINGS & GOALS & UPDATES -->
+      <!-- VIEW 4: SETTINGS (Calm Single-Column with Sub-tabs) -->
       <section class="view" id="view-settings">
-        <!-- Personal Work Goals Card -->
-        <article class="card" style="margin-bottom:18px;border-left:4px solid #059669;">
-          <div class="card-head">
+        <div class="settings-shell">
+          <div class="settings-header">
             <div>
-              <h2>나의 하루 업무 목표 설정</h2>
-              <p class="card-sub">내가 원하는 집중 시간과 핵심 업무 유형을 정해두면 매일 스스로 균형을 점검할 수 있습니다.</p>
+              <h1 class="settings-title">목표 · 환경설정</h1>
+              <p class="card-sub">나의 업무 목표, 개인정보 보호, 자동 분류, 업데이트를 한곳에서 차분하게 관리합니다.</p>
+            </div>
+            <div class="pill-tabs" role="tablist" aria-label="설정 분류">
+              <button type="button" class="pill-tab active" data-stab="goals">업무 목표</button>
+              <button type="button" class="pill-tab" data-stab="privacy">실행 · 개인정보</button>
+              <button type="button" class="pill-tab" data-stab="rules">자동 분류 규칙</button>
+              <button type="button" class="pill-tab" data-stab="updates">업데이트 · 정보</button>
             </div>
           </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="goalFocusMin">하루 목표 집중 시간 (분 · PC+오프라인 합산)</label>
-              <input type="number" id="goalFocusMin" class="text-input mono" min="30" max="720" value="240">
-            </div>
-            <div class="field">
-              <label for="goalCorePct">핵심 업무 목표 비중 (%)</label>
-              <input type="number" id="goalCorePct" class="text-input mono" min="10" max="100" value="65">
-            </div>
-            <div class="field full">
-              <label>내가 핵심 업무로 여기는 유형 선택</label>
-              <div class="core-cat-grid" id="coreCategoryChecks"></div>
-            </div>
+
+          <!-- Sub-tab 1: Goals -->
+          <div class="stab-panel active" id="stab-goals">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>나의 하루 업무 목표</h2>
+                  <p class="card-sub">내가 정한 목표와 핵심 업무를 기준으로 매일 스스로 균형을 점검합니다.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="goalFocusMin">하루 목표 집중 시간 (분 · PC+오프라인 합산)</label>
+                  <input type="number" id="goalFocusMin" class="text-input mono" min="30" max="720" value="240">
+                </div>
+                <div class="field">
+                  <label for="goalCorePct">핵심 업무 목표 비중 (%)</label>
+                  <input type="number" id="goalCorePct" class="text-input mono" min="10" max="100" value="65">
+                </div>
+                <div class="field full">
+                  <label>내가 핵심 업무로 여기는 유형</label>
+                  <div class="core-cat-grid" id="coreCategoryChecks"></div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn-primary" id="btnSaveGoals">목표 저장</button>
+              </div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
+              <div class="card-head">
+                <div>
+                  <h2>회고 메일에 표시할 내 정보</h2>
+                  <p class="card-sub">비워 두셔도 무방합니다.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="profName">이름</label>
+                  <input type="text" id="profName" class="text-input" placeholder="예: 홍길동 주임">
+                </div>
+                <div class="field">
+                  <label for="profDept">부서 · 팀명</label>
+                  <input type="text" id="profDept" class="text-input" placeholder="예: 사례관리팀">
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn-primary" id="btnSaveProfile">내 정보 저장</button>
+              </div>
+            </article>
           </div>
-          <div class="form-actions">
-            <button type="button" class="btn-primary" id="btnSaveGoals">목표 설정 저장</button>
+
+          <!-- Sub-tab 2: Tracking & Privacy -->
+          <div class="stab-panel" id="stab-privacy">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>개인정보 보호 & 안전 원칙</h2>
+                  <p class="card-sub">민감한 창과 개인정보 패턴은 저장 전에 자동으로 차단·마스킹됩니다.</p>
+                </div>
+              </div>
+              <div class="safety-note">
+                워크펄스는 감시 도구가 아닙니다. <strong>키보드 타이핑 원문 · 비밀번호 · 화면 캡처는 절대 수집하지 않으며</strong>, 창 흐름과 입력 활성 리듬(편집 vs 열람)만 내 PC에만 보관합니다.
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="trackIdleMin">휴식·오프라인 판별 기준 (분)</label>
+                  <input type="number" id="trackIdleMin" class="text-input mono" min="1" max="60" value="3">
+                </div>
+                <div class="field">
+                  <label for="trackPollSec">감지 주기 (초)</label>
+                  <input type="number" id="trackPollSec" class="text-input mono" min="1" max="10" value="2">
+                </div>
+                <div class="field full">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkAutoStart">
+                    <span>Windows 시작 시 트레이에서 백그라운드 자동 실행</span>
+                  </label>
+                </div>
+                <div class="field full">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkRecordTitles" checked>
+                    <span>창 제목(문서명·웹페이지 제목) 기록 허용</span>
+                  </label>
+                </div>
+                <div class="field full">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkMaskPii" checked>
+                    <span>창 제목 속 주민번호·전화번호·계좌·이메일 자동 마스킹</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="privApps">기록 제외 프로그램 (줄바꿈 구분)</label>
+                  <textarea id="privApps" class="textarea-input mono" rows="4"></textarea>
+                </div>
+                <div class="field">
+                  <label for="privKeywords">기록 제외 민감 키워드 (줄바꿈 구분)</label>
+                  <textarea id="privKeywords" class="textarea-input" rows="4"></textarea>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn-primary" id="btnSaveTrackingPrivacy">실행 · 개인정보 설정 저장</button>
+              </div>
+            </article>
           </div>
-        </article>
 
-        <div class="grid-2">
-          <!-- Profile & Tracking -->
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>내 정보 및 백그라운드 실행</h2>
-                <p class="card-sub">회고 메일 헤더 정보와 Windows 백그라운드 동작을 설정합니다.</p>
+          <!-- Sub-tab 3: Custom Rules -->
+          <div class="stab-panel" id="stab-rules">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>사용자 정의 업무 분류 규칙</h2>
+                  <p class="card-sub">특정 프로그램이나 창 제목 키워드를 원하는 업무 유형으로 자동 분류합니다.</p>
+                </div>
               </div>
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="profName">이름</label>
-                <input type="text" id="profName" class="text-input" placeholder="예: 홍길동 주임">
+              <div class="rule-adder">
+                <select id="ruleType" class="select-input">
+                  <option value="title">창 제목 키워드</option>
+                  <option value="app">실행 파일명 (.exe)</option>
+                </select>
+                <input type="text" id="rulePattern" class="text-input" placeholder="예: 희망이음 또는 Hwp.exe">
+                <select id="ruleCategory" class="select-input"></select>
+                <button type="button" class="btn-primary btn-sm" id="btnAddRule">규칙 추가</button>
               </div>
-              <div class="field">
-                <label for="profDept">부서 · 팀명</label>
-                <input type="text" id="profDept" class="text-input" placeholder="예: 사례관리팀">
-              </div>
-              <div class="field">
-                <label for="trackIdleMin">휴식·오프라인 판별 기준 (분)</label>
-                <input type="number" id="trackIdleMin" class="text-input mono" min="1" max="60" value="3">
-              </div>
-              <div class="field">
-                <label for="trackPollSec">감지 주기 (초)</label>
-                <input type="number" id="trackPollSec" class="text-input mono" min="1" max="10" value="2">
-              </div>
-              <div class="field full">
-                <label class="check-inline">
-                  <input type="checkbox" id="chkAutoStart">
-                  <span>Windows 시작 시 트레이에서 백그라운드 자동 실행</span>
-                </label>
-              </div>
-              <div class="field full">
-                <label class="check-inline">
-                  <input type="checkbox" id="chkRecordTitles" checked>
-                  <span>창 제목(문서명·웹페이지 제목) 기록 허용</span>
-                </label>
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="button" class="btn-primary" id="btnSaveGeneral">일반 설정 저장</button>
-            </div>
-          </article>
+              <div class="rules-list" id="rulesList"></div>
+            </article>
+          </div>
 
-          <!-- Privacy Guard -->
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>개인정보 보호 & 안전 원칙</h2>
-                <p class="card-sub">민감한 창과 개인정보 패턴을 자동 차단합니다.</p>
+          <!-- Sub-tab 4: Updates & Info -->
+          <div class="stab-panel" id="stab-updates">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>GitHub 자동 업데이트 & 앱 정보</h2>
+                  <p class="card-sub">GitHub 릴리스에서 새 버전을 자동 감지하고 SHA-256 검증 후 안전하게 설치합니다.</p>
+                </div>
               </div>
-            </div>
-            <div class="safety-note">
-              워크펄스는 감시 도구가 아닙니다. <strong>키보드 타이핑 원문 · 비밀번호 · 화면 캡처는 절대 수집하지 않으며</strong>, 창 흐름과 입력 활성 리듬(편집 vs 열람)만 내 PC에 안전하게 저장합니다.
-            </div>
-            <div class="form-grid">
-              <div class="field full">
-                <label class="check-inline">
-                  <input type="checkbox" id="chkMaskPii" checked>
-                  <span>창 제목 속 주민번호·전화번호·계좌·이메일 자동 마스킹</span>
-                </label>
+              <div class="update-box">
+                <div class="update-row">
+                  <span class="muted">현재 버전</span>
+                  <strong class="mono" id="updCurrentVer">v__VERSION__</strong>
+                </div>
+                <div class="update-row">
+                  <span class="muted">GitHub 저장소</span>
+                  <a id="updRepoLink" href="https://github.com/kijung4290/work-pulse" target="_blank" rel="noopener" class="mono">kijung4290/work-pulse</a>
+                </div>
+                <div class="update-row">
+                  <span class="muted">내 PC 데이터 폴더</span>
+                  <span class="mono small-path" id="updDataDir">-</span>
+                </div>
+                <div class="update-row">
+                  <span class="muted">업데이트 상태</span>
+                  <span id="updStatusText">확인 전</span>
+                </div>
+                <div class="progress-track hidden" id="updProgressTrack">
+                  <div class="progress-fill" id="updProgressFill" style="width:0%"></div>
+                </div>
               </div>
-              <div class="field full">
-                <label for="privApps">기록 제외 프로그램 (줄바꿈 또는 쉼표 구분)</label>
-                <textarea id="privApps" class="textarea-input mono" rows="2"></textarea>
+              <div class="form-actions">
+                <button type="button" class="btn-secondary" id="btnCheckUpdate">최신 버전 확인</button>
+                <button type="button" class="btn-primary hidden" id="btnInstallUpdate">지금 업데이트 설치</button>
+                <button type="button" class="btn-danger-ghost" id="btnQuitApp" style="margin-left:auto;">워크펄스 완전 종료</button>
               </div>
-              <div class="field full">
-                <label for="privKeywords">기록 제외 민감 키워드 (줄바꿈 또는 쉼표 구분)</label>
-                <textarea id="privKeywords" class="textarea-input" rows="2"></textarea>
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="button" class="btn-primary" id="btnSavePrivacy">개인정보 보호 설정 저장</button>
-            </div>
-          </article>
-        </div>
-
-        <div class="grid-2" style="margin-top:18px;">
-          <!-- Custom Category Rules -->
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>사용자 정의 업무 분류 규칙</h2>
-                <p class="card-sub">특정 프로그램이나 창 제목 키워드를 원하는 업무 유형으로 자동 분류합니다.</p>
-              </div>
-            </div>
-            <div class="rule-adder">
-              <select id="ruleType" class="select-input">
-                <option value="title">창 제목 키워드</option>
-                <option value="app">실행 파일명 (.exe)</option>
-              </select>
-              <input type="text" id="rulePattern" class="text-input" placeholder="예: 희망이음 또는 Hwp.exe">
-              <select id="ruleCategory" class="select-input"></select>
-              <button type="button" class="btn-primary btn-sm" id="btnAddRule">규칙 추가</button>
-            </div>
-            <div class="rules-list" id="rulesList"></div>
-          </article>
-
-          <!-- GitHub Auto Update -->
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>GitHub 자동 업데이트 & 앱 정보</h2>
-                <p class="card-sub">GitHub 저장소 릴리스에서 새 버전을 자동 감지하고 SHA-256 검증 후 설치합니다.</p>
-              </div>
-            </div>
-            <div class="update-box">
-              <div class="update-row">
-                <span class="muted">현재 버전</span>
-                <strong class="mono" id="updCurrentVer">v__VERSION__</strong>
-              </div>
-              <div class="update-row">
-                <span class="muted">GitHub 저장소</span>
-                <a id="updRepoLink" href="https://github.com/kijung4290/work-pulse" target="_blank" rel="noopener" class="mono">kijung4290/work-pulse</a>
-              </div>
-              <div class="update-row">
-                <span class="muted">로컬 데이터 폴더</span>
-                <span class="mono small-path" id="updDataDir">-</span>
-              </div>
-              <div class="update-row">
-                <span class="muted">업데이트 상태</span>
-                <span id="updStatusText">확인 전</span>
-              </div>
-              <div class="progress-track hidden" id="updProgressTrack">
-                <div class="progress-fill" id="updProgressFill" style="width:0%"></div>
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="button" class="btn-secondary" id="btnCheckUpdate">최신 버전 확인</button>
-              <button type="button" class="btn-primary hidden" id="btnInstallUpdate">지금 업데이트 설치</button>
-              <button type="button" class="btn-danger-ghost" id="btnQuitApp" style="margin-left:auto;">워크펄스 완전 종료</button>
-            </div>
-          </article>
+            </article>
+          </div>
         </div>
       </section>
     </main>
@@ -654,7 +692,7 @@
       </div>
       <div class="form-actions" style="justify-content:flex-end;">
         <button type="button" class="btn-secondary" id="btnModalCancel">취소</button>
-        <button type="button" class="btn-primary" id="btnModalSave">규칙 저장 및 즉시 반영</button>
+        <button type="button" class="btn-primary" id="btnModalSave">저장 및 즉시 반영</button>
       </div>
     </div>
   </div>
