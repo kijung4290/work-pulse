@@ -173,21 +173,22 @@ class ActivityTracker:
                         ts=now - elapsed,
                         duration_sec=elapsed,
                         app_name="idle",
-                        app_display="자리 비움",
+                        app_display="휴식 · 오프라인",
                         window_title="",
-                        work_item="자리 비움",
-                        category="자리 비움",
+                        work_item="휴식 · 오프라인 시간",
+                        category="휴식 · 오프라인",
                         is_idle=True,
+                        active_input_sec=0,
                         merge_gap_sec=max(15, interval * 4),
                     )
                     with self._lock:
                         self._live.update({
                             "status": "idle",
                             "app_name": "idle",
-                            "app_display": "자리 비움",
+                            "app_display": "휴식 · 오프라인",
                             "window_title": "",
-                            "work_item": f"입력 없음 ({int(idle_sec)}초)",
-                            "category": "자리 비움",
+                            "work_item": f"PC 미사용 ({int(idle_sec)}초)",
+                            "category": "휴식 · 오프라인",
                             "color": "#94A3B8",
                             "idle_sec": int(idle_sec),
                             "updated_at": time.strftime("%H:%M:%S"),
@@ -216,6 +217,8 @@ class ActivityTracker:
 
                 rules = STORE.list_custom_rules()
                 app_display, category, work_item = classify_activity(safe_app, safe_title, rules)
+                # 키보드 입력 원문은 절대 수집하지 않고, 최근 10초 내 입력 여부만으로 적극 편집 vs 열람 리듬 구분
+                input_sec = elapsed if idle_sec <= 10.0 else 0
 
                 STORE.record_sample(
                     ts=now - elapsed,
@@ -226,6 +229,7 @@ class ActivityTracker:
                     work_item=work_item,
                     category=category,
                     is_idle=False,
+                    active_input_sec=input_sec,
                     merge_gap_sec=max(15, interval * 4),
                 )
 

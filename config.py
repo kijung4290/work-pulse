@@ -123,6 +123,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "department": "",
         "pc_label": os.environ.get("COMPUTERNAME", "내 업무 PC"),
     },
+    "goals": {
+        "daily_focus_goal_min": 240,
+        "core_ratio_goal_pct": 65,
+        "core_categories": [
+            "문서·기안 작성",
+            "표·예산·데이터",
+            "행정·업무 시스템",
+            "개발·자동화",
+        ],
+    },
     "tracking": {
         "enabled": True,
         "poll_interval_sec": 2,
@@ -161,7 +171,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "security": "starttls",  # starttls | ssl | none
         "username": "",
         "password_encrypted": "",
-        "from_name": "워크펄스 업무 리포트",
+        "from_name": "워크펄스 하루 회고",
         "from_email": "",
         "to_emails": "",
         "include_window_details": True,

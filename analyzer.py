@@ -1,7 +1,8 @@
 """
-워크펄스(WorkPulse) · 100% 로컬 업무 분류 및 리포트 분석 엔진
-- 외부 AI 전송 없이 실행 파일명·창 제목·사용자 정의 규칙으로 업무 유형과 주요 작업을 자동 분류
-- 시간대별 업무 리본(24시간), 집중 블록, 프로그램/카테고리/문서별 통계, 한국어 자연어 요약 생성
+워크펄스(WorkPulse) · 100% 로컬 자기 점검 업무 분석 엔진 (v1.1.0)
+- 외부 AI 전송 없이 실행 파일명·창 제목·사용자 정의 규칙으로 업무 유형과 흐름을 자동 분석
+- 몰입·전환(컨텍스트 스위칭) 진단, 나만의 골든타임 발견, 적극 편집 vs 열람 리듬,
+  하루 목표 대비 달성률, 최근 7일 평균 대비 변화 비교, 따뜻한 자기 점검 브리프 생성
 """
 
 from __future__ import annotations
@@ -164,15 +165,11 @@ def classify_activity(
     window_title: str,
     custom_rules: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, str, str]:
-    """
-    반환: (app_display, category, work_item)
-    """
     app_low = (app_name or "").strip().lower()
     title_low = (window_title or "").strip().lower()
     app_display = get_app_display(app_name)
     work_item = clean_work_item(app_name, window_title)
 
-    # 1. 사용자 정의 규칙 최우선
     for rule in custom_rules or []:
         mtype = rule.get("match_type")
         pat = str(rule.get("pattern") or "").strip().lower()
@@ -184,21 +181,15 @@ def classify_activity(
         if mtype == "title" and pat in title_low:
             return app_display, cat, work_item
 
-    # 2. 브라우저이거나 창 제목에 명확한 업무 키워드가 있는 경우 창 제목 키워드 우선 분류
     is_browser = app_low in BROWSER_APPS
     if is_browser or app_low in {"explorer.exe", "acrord32.exe", "acrobat.exe", "localpdf.exe"}:
         for cat, keywords in TITLE_CATEGORY_KEYWORDS:
             if any(kw in title_low for kw in keywords):
                 return app_display, cat, work_item
 
-    # 3. 기본 앱 매핑
     if app_low in APP_DISPLAY_MAP:
-        default_cat = APP_DISPLAY_MAP[app_low][1]
-        # 한글/엑셀 등에서 행정 시스템 키워드가 뚜렷해도 원래 도구 카테고리를 존중하되,
-        # 탐색기/브라우저 외에는 기본 카테고리 유지
-        return app_display, default_cat, work_item
+        return app_display, APP_DISPLAY_MAP[app_low][1], work_item
 
-    # 4. 알 수 없는 앱은 제목 키워드 기반 추정
     for cat, keywords in TITLE_CATEGORY_KEYWORDS:
         if any(kw in title_low for kw in keywords):
             return app_display, cat, work_item
@@ -224,12 +215,68 @@ def format_hhmm(ts: Optional[float]) -> str:
     return datetime.fromtimestamp(ts).strftime("%H:%M")
 
 
+def _compute_baseline_metrics(
+    baseline_sessions: List[Dict[str, Any]],
+    core_categories: set[str],
+) -> Optional[Dict[str, Any]]:
+    """직전 7일 중 활동이 기록된 날들의 일평균 지표를 계산."""
+    by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for s in baseline_sessions:
+        if not s.get("is_idle"):
+            by_day[s["date_str"]].append(s)
+    if not by_day:
+        return None
+
+    day_active_secs: List[int] = []
+    day_core_pcts: List[float] = []
+    day_sphs: List[float] = []
+
+    for day_list in by_day.values():
+        act = sum(int(x["duration_sec"]) for x in day_list)
+        if act < 300:  # 5분 미만 기록일은 평균에서 제외
+            continue
+        core = sum(int(x["duration_sec"]) for x in day_list if x["category"] in core_categories)
+        switches = 0
+        prev_key = None
+        for x in day_list:
+            k = (x["app_display"], x["category"])
+            if prev_key is not None and k != prev_key:
+                switches += 1
+            prev_key = k
+        day_active_secs.append(act)
+        day_core_pcts.append((core / act) * 100.0)
+        day_sphs.append(switches / max(0.25, act / 3600.0))
+
+    if not day_active_secs:
+        return None
+
+    return {
+        "days_count": len(day_active_secs),
+        "avg_active_sec": int(round(sum(day_active_secs) / len(day_active_secs))),
+        "avg_core_pct": round(sum(day_core_pcts) / len(day_core_pcts), 1),
+        "avg_switches_per_hour": round(sum(day_sphs) / len(day_sphs), 1),
+    }
+
+
 def analyze_sessions(
     sessions: List[Dict[str, Any]],
     start_date: str,
     end_date: Optional[str] = None,
+    *,
+    goals: Optional[Dict[str, Any]] = None,
+    reflection: Optional[Dict[str, Any]] = None,
+    baseline_sessions: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     end_d = end_date or start_date
+    is_single_day = start_date == end_d
+    goals_cfg = goals or {}
+    daily_focus_goal_min = max(30, int(goals_cfg.get("daily_focus_goal_min", 240)))
+    core_ratio_goal_pct = max(10, min(100, int(goals_cfg.get("core_ratio_goal_pct", 65))))
+    core_categories = set(
+        goals_cfg.get("core_categories")
+        or ["문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"]
+    )
+
     active_sessions = [s for s in sessions if not s.get("is_idle")]
     idle_sessions = [s for s in sessions if s.get("is_idle")]
 
@@ -238,31 +285,48 @@ def analyze_sessions(
     total_tracked_sec = total_active_sec + total_idle_sec
     focus_ratio = round((total_active_sec / total_tracked_sec) * 100, 1) if total_tracked_sec > 0 else 0.0
 
+    # 적극 편집·입력 리듬 vs 화면 열람·조회 (키 입력 원문 수집 없음)
+    total_input_sec = sum(
+        min(int(s["duration_sec"]), max(0, int(s.get("active_input_sec") or 0)))
+        for s in active_sessions
+    )
+    # 구버전(v1.0.0) 기록만 있어서 active_input_sec가 전부 0이면 추정 불가 표시
+    has_input_metric = any(int(s.get("active_input_sec") or 0) > 0 for s in active_sessions)
+    passive_view_sec = max(0, total_active_sec - total_input_sec) if has_input_metric else 0
+    active_input_ratio = (
+        round((total_input_sec / total_active_sec) * 100, 1)
+        if (total_active_sec > 0 and has_input_metric)
+        else None
+    )
+
+    # 오프라인 업무(회의·상담·외근 등) 합산
+    offline_list = list((reflection or {}).get("offline_activities") or [])
+    offline_total_min = sum(max(0, int(x.get("minutes") or 0)) for x in offline_list)
+    offline_total_sec = offline_total_min * 60
+    total_work_with_offline_sec = total_active_sec + offline_total_sec
+
     first_ts = min((float(s["start_ts"]) for s in active_sessions), default=None)
     last_ts = max((float(s["end_ts"]) for s in active_sessions), default=None)
 
-    # 카테고리 집계
     cat_sec: Dict[str, int] = defaultdict(int)
     cat_items: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
-
-    # 프로그램 집계
     app_sec: Dict[str, int] = defaultdict(int)
     app_meta: Dict[str, Dict[str, str]] = {}
-
-    # 주요 작업(문서/웹페이지) 집계
     item_sec: Dict[Tuple[str, str, str], int] = defaultdict(int)
 
-    # 시간대별(0~23시) 집계
     hourly_cat: Dict[int, Dict[str, int]] = {h: defaultdict(int) for h in range(24)}
     hourly_idle: Dict[int, int] = {h: 0 for h in range(24)}
     hourly_items: Dict[int, Dict[str, int]] = {h: defaultdict(int) for h in range(24)}
+    hourly_switches: Dict[int, int] = {h: 0 for h in range(24)}
+
+    prev_switch_key: Optional[Tuple[str, str]] = None
+    switches_count = 0
 
     for s in sessions:
         dur = int(s["duration_sec"])
         st_ts = float(s["start_ts"])
-        et_ts = max(st_ts + dur, float(s["end_ts"]))
 
-        # 세션을 정시(시간) 경계로 정확히 분할해 한 시간당 최대 60분을 넘지 않도록 집계
+        # 정시 경계로 분할 집계
         hour_slices: List[Tuple[int, int]] = []
         cursor = st_ts
         remaining = dur
@@ -285,6 +349,12 @@ def analyze_sessions(
         app_display = s["app_display"] or get_app_display(app_name)
         work_item = s["work_item"] or app_display
 
+        switch_key = (app_display, cat)
+        if prev_switch_key is not None and switch_key != prev_switch_key:
+            switches_count += 1
+            hourly_switches[datetime.fromtimestamp(st_ts).hour] += 1
+        prev_switch_key = switch_key
+
         cat_sec[cat] += dur
         cat_items[cat][work_item] += dur
 
@@ -306,6 +376,7 @@ def analyze_sessions(
         top_sub = sorted(cat_items[cat].items(), key=lambda x: x[1], reverse=True)[:3]
         categories.append({
             "category": cat,
+            "is_core": cat in core_categories,
             "seconds": sec,
             "duration_text": format_duration_ko(sec),
             "percent": pct,
@@ -346,15 +417,32 @@ def analyze_sessions(
             "percent": pct,
         })
 
-    # 24시간 리본 데이터
+    # 24시간 리본 & 골든타임/전환 잦은 시간대 탐지
     hourly: List[Dict[str, Any]] = []
     peak_hour = None
     peak_hour_sec = 0
+    golden_hour = None
+    golden_score = -1.0
+    fragmented_hour = None
+    fragmented_switches = 0
+
     for h in range(24):
         h_active = sum(hourly_cat[h].values())
+        h_sw = hourly_switches[h]
         if h_active > peak_hour_sec:
             peak_hour_sec = h_active
             peak_hour = h
+        if h_active >= 600:
+            # 골든타임 점수: 핵심 업무 시간 비중 + 활동량 - 과도한 전환 페널티
+            h_core = sum(sec for c, sec in hourly_cat[h].items() if c in core_categories)
+            score = h_active + (h_core * 0.6) - (h_sw * 90)
+            if score > golden_score:
+                golden_score = score
+                golden_hour = h
+        if h_sw >= 4 and h_sw > fragmented_switches:
+            fragmented_switches = h_sw
+            fragmented_hour = h
+
         segs = [
             {
                 "category": c,
@@ -371,6 +459,7 @@ def analyze_sessions(
             "label": f"{h:02d}시",
             "active_sec": h_active,
             "idle_sec": hourly_idle[h],
+            "switches": h_sw,
             "duration_text": format_duration_ko(h_active) if h_active else "기록 없음",
             "dominant_category": dom_cat,
             "dominant_color": CATEGORY_COLORS.get(dom_cat or "", "#CBD5E1"),
@@ -378,7 +467,10 @@ def analyze_sessions(
             "segments": segs,
         })
 
-    # 연속 집중 블록 탐지 (같은 카테고리로 120초 이내 간격 연속 작업)
+    if golden_hour is None:
+        golden_hour = peak_hour
+
+    # 연속 집중 블록 탐지 (같은 카테고리로 180초 이내 간격 연속 작업)
     focus_blocks: List[Dict[str, Any]] = []
     cur_block: Optional[Dict[str, Any]] = None
     for s in active_sessions:
@@ -410,6 +502,110 @@ def analyze_sessions(
     if cur_block is not None:
         focus_blocks.append(cur_block)
 
+    # 깊은 집중(딥워크: 20분 이상 연속 블록 합계)
+    deep_work_sec = sum(b["seconds"] for b in focus_blocks if b["seconds"] >= 1200)
+    avg_focus_sec = (
+        int(round(total_active_sec / max(1, len(focus_blocks))))
+        if total_active_sec > 0
+        else 0
+    )
+    active_hours_float = total_active_sec / 3600.0
+    switches_per_hour = round(switches_count / active_hours_float, 1) if active_hours_float >= 0.1 else 0.0
+
+    if total_active_sec <= 0:
+        rhythm_grade = "기록 대기"
+        rhythm_desc = "활동을 시작하면 몰입 리듬을 분석해 드려요."
+    elif switches_per_hour <= 5.0 and avg_focus_sec >= 1200:
+        rhythm_grade = "깊은 몰입"
+        rhythm_desc = f"평균 {format_duration_ko(avg_focus_sec)}씩 차분하게 한 업무에 집중했어요."
+    elif switches_per_hour <= 11.0:
+        rhythm_grade = "안정적 흐름"
+        rhythm_desc = f"시간당 {switches_per_hour}회 전환으로 균형 있게 업무를 오갔어요."
+    else:
+        rhythm_grade = "전환 잦음"
+        rhythm_desc = f"시간당 {switches_per_hour}회 창을 오갔어요. 알림을 잠시 줄이면 더 편해요."
+
+    rhythm = {
+        "switches_count": switches_count,
+        "switches_per_hour": switches_per_hour,
+        "avg_focus_sec": avg_focus_sec,
+        "avg_focus_text": format_duration_ko(avg_focus_sec) if avg_focus_sec else "-",
+        "deep_work_sec": deep_work_sec,
+        "deep_work_text": format_duration_ko(deep_work_sec) if deep_work_sec else "0분",
+        "rhythm_grade": rhythm_grade,
+        "rhythm_desc": rhythm_desc,
+        "golden_hour": golden_hour,
+        "golden_hour_text": f"{golden_hour:02d}:00 ~ {(golden_hour + 1) % 24:02d}:00" if golden_hour is not None else "-",
+        "fragmented_hour": fragmented_hour,
+        "fragmented_hour_text": f"{fragmented_hour:02d}:00 ~ {(fragmented_hour + 1) % 24:02d}:00" if fragmented_hour is not None else None,
+        "fragmented_switches": fragmented_switches,
+    }
+
+    engagement = {
+        "has_metric": has_input_metric,
+        "active_input_sec": total_input_sec,
+        "active_input_text": format_duration_ko(total_input_sec) if has_input_metric else "-",
+        "passive_view_sec": passive_view_sec,
+        "passive_view_text": format_duration_ko(passive_view_sec) if has_input_metric else "-",
+        "active_input_ratio": active_input_ratio,
+    }
+
+    # 목표 대비 점검 (주간 조회 시 일수 보정 없이 일평균 또는 합산 기준 명확히 표시)
+    core_sec = sum(sec for cat, sec in cat_sec.items() if cat in core_categories)
+    core_ratio_pct = round((core_sec / total_active_sec) * 100, 1) if total_active_sec > 0 else 0.0
+    comm_sec = cat_sec.get("소통·메일·협업", 0)
+    comm_ratio_pct = round((comm_sec / total_active_sec) * 100, 1) if total_active_sec > 0 else 0.0
+
+    # 하루 목표(분) 대비 달성률 (오프라인 업무도 포함해 실질 업무시간 반영)
+    goal_target_sec = daily_focus_goal_min * 60 if is_single_day else daily_focus_goal_min * 60 * 5
+    goal_progress_pct = round(min(150.0, (total_work_with_offline_sec / max(1, goal_target_sec)) * 100), 1)
+
+    goal_check = {
+        "daily_focus_goal_min": daily_focus_goal_min,
+        "goal_target_text": format_duration_ko(goal_target_sec),
+        "goal_progress_pct": goal_progress_pct,
+        "core_sec": core_sec,
+        "core_text": format_duration_ko(core_sec),
+        "core_ratio_pct": core_ratio_pct,
+        "core_ratio_goal_pct": core_ratio_goal_pct,
+        "comm_ratio_pct": comm_ratio_pct,
+        "offline_total_min": offline_total_min,
+        "offline_total_text": format_duration_ko(offline_total_sec) if offline_total_sec else "0분",
+        "total_work_with_offline_sec": total_work_with_offline_sec,
+        "total_work_with_offline_text": format_duration_ko(total_work_with_offline_sec),
+    }
+
+    # 최근 7일 평균 대비 변화 비교
+    comparison: Optional[Dict[str, Any]] = None
+    if is_single_day and baseline_sessions is not None:
+        base = _compute_baseline_metrics(baseline_sessions, core_categories)
+        if base and total_active_sec > 0:
+            delta_active_min = int(round((total_active_sec - base["avg_active_sec"]) / 60.0))
+            delta_core_pct = round(core_ratio_pct - base["avg_core_pct"], 1)
+            delta_sw_pct = (
+                round(((switches_per_hour - base["avg_switches_per_hour"]) / base["avg_switches_per_hour"]) * 100, 1)
+                if base["avg_switches_per_hour"] > 0
+                else 0.0
+            )
+            parts = []
+            if abs(delta_active_min) >= 5:
+                parts.append(f"PC 작업 {'+' if delta_active_min > 0 else ''}{delta_active_min}분")
+            if abs(delta_core_pct) >= 2.0:
+                parts.append(f"핵심 업무 비중 {'+' if delta_core_pct > 0 else ''}{delta_core_pct}%p")
+            if abs(delta_sw_pct) >= 8.0:
+                parts.append(f"전환 빈도 {abs(delta_sw_pct):.0f}% {'증가' if delta_sw_pct > 0 else '감소'}")
+            summary_line = (
+                f"최근 {base['days_count']}일 평균 대비 " + (", ".join(parts) if parts else "비슷한 페이스를 유지했어요.")
+            )
+            comparison = {
+                **base,
+                "avg_active_text": format_duration_ko(base["avg_active_sec"]),
+                "delta_active_min": delta_active_min,
+                "delta_core_pct": delta_core_pct,
+                "delta_switches_pct": delta_sw_pct,
+                "summary_line": summary_line,
+            }
+
     min_block_sec = 900 if total_active_sec >= 3600 else 180
     significant_blocks = []
     for b in sorted(focus_blocks, key=lambda x: x["seconds"], reverse=True):
@@ -428,8 +624,7 @@ def analyze_sessions(
         if len(significant_blocks) >= 6:
             break
 
-    # 한국어 자연어 핵심 업무 요약
-    summary_headline, summary_bullets = _build_korean_narrative(
+    summary_headline, summary_bullets, coaching_tips = _build_self_check_narrative(
         start_date=start_date,
         end_date=end_d,
         total_active_sec=total_active_sec,
@@ -439,15 +634,17 @@ def analyze_sessions(
         categories=categories,
         programs=programs,
         top_work_items=top_work_items,
-        peak_hour=peak_hour,
-        peak_hour_sec=peak_hour_sec,
+        rhythm=rhythm,
+        engagement=engagement,
+        goal_check=goal_check,
+        comparison=comparison,
         focus_blocks=significant_blocks,
     )
 
     return {
         "start_date": start_date,
         "end_date": end_d,
-        "is_single_day": start_date == end_d,
+        "is_single_day": is_single_day,
         "total_active_sec": total_active_sec,
         "total_active_text": format_duration_ko(total_active_sec),
         "total_idle_sec": total_idle_sec,
@@ -458,6 +655,11 @@ def analyze_sessions(
         "session_count": len(active_sessions),
         "summary_headline": summary_headline,
         "summary_bullets": summary_bullets,
+        "coaching_tips": coaching_tips,
+        "rhythm": rhythm,
+        "engagement": engagement,
+        "goal_check": goal_check,
+        "comparison": comparison,
         "categories": categories,
         "programs": programs,
         "top_work_items": top_work_items,
@@ -466,7 +668,7 @@ def analyze_sessions(
     }
 
 
-def _build_korean_narrative(
+def _build_self_check_narrative(
     *,
     start_date: str,
     end_date: str,
@@ -477,61 +679,101 @@ def _build_korean_narrative(
     categories: List[Dict[str, Any]],
     programs: List[Dict[str, Any]],
     top_work_items: List[Dict[str, Any]],
-    peak_hour: Optional[int],
-    peak_hour_sec: int,
+    rhythm: Dict[str, Any],
+    engagement: Dict[str, Any],
+    goal_check: Dict[str, Any],
+    comparison: Optional[Dict[str, Any]],
     focus_blocks: List[Dict[str, Any]],
-) -> Tuple[str, List[str]]:
+) -> Tuple[str, List[str], List[str]]:
     period_label = "오늘" if start_date == end_date == datetime.now().strftime("%Y-%m-%d") else (
         f"{start_date}" if start_date == end_date else f"{start_date} ~ {end_date}"
     )
 
     if total_active_sec <= 0:
+        if goal_check["offline_total_min"] > 0:
+            return (
+                f"{period_label} PC 작업은 없었지만, 오프라인 업무 {goal_check['offline_total_text']}을 기록했어요.",
+                ["회의·상담·외근 등 PC 밖에서 보낸 시간도 나의 하루 업무에 함께 정리됩니다."],
+                ["오늘의 한 줄 회고와 내일 먼저 할 일을 남겨두면 다음 날 시작이 훨씬 가벼워져요."],
+            )
         return (
-            f"{period_label} 기록된 PC 업무 활동이 아직 없습니다.",
-            ["백그라운드 기록이 활성화되어 있으면 사용 중인 프로그램과 작업 시간이 자동으로 집계됩니다."],
+            f"{period_label} 아직 기록된 업무 흐름이 없어요.",
+            ["백그라운드에서 사용 중인 창 흐름을 조용히 정리해 나만의 업무 리듬을 보여드려요."],
+            ["상담·회의 같은 PC 밖 업무는 아래 '오늘의 셀프 회고'에서 직접 더할 수 있어요."],
         )
 
     top_cat = categories[0]
+    offline_add = (
+        f" · 오프라인 업무 {goal_check['offline_total_text']}"
+        if goal_check["offline_total_min"] > 0
+        else ""
+    )
     if len(categories) >= 2 and categories[1]["percent"] >= 15:
         headline = (
-            f"{period_label} 총 {format_duration_ko(total_active_sec)} 활동했으며, "
-            f"주로 「{top_cat['category']}({top_cat['percent']}%)」과 "
-            f"「{categories[1]['category']}({categories[1]['percent']}%)」 업무를 진행했습니다."
+            f"{period_label} PC에서 {format_duration_ko(total_active_sec)}{offline_add} 동안 "
+            f"「{top_cat['category']}({top_cat['percent']}%)」과 "
+            f"「{categories[1]['category']}({categories[1]['percent']}%)」에 가장 많은 에너지를 썼어요."
         )
     else:
         headline = (
-            f"{period_label} 총 {format_duration_ko(total_active_sec)} 활동했으며, "
-            f"「{top_cat['category']}({top_cat['percent']}%)」 중심으로 업무를 진행했습니다."
+            f"{period_label} PC에서 {format_duration_ko(total_active_sec)}{offline_add} 동안 "
+            f"「{top_cat['category']}({top_cat['percent']}%)」 중심으로 업무를 이끌었어요."
         )
 
     bullets: List[str] = []
     if first_ts and last_ts:
-        idle_note = f" (자리 비움 {format_duration_ko(total_idle_sec)})" if total_idle_sec >= 60 else ""
+        rest_note = f" · 휴식/오프라인 {format_duration_ko(total_idle_sec)}" if total_idle_sec >= 60 else ""
         bullets.append(
-            f"활동 시간대: {format_hhmm(first_ts)} ~ {format_hhmm(last_ts)}, 순수 PC 작업 {format_duration_ko(total_active_sec)}{idle_note}"
+            f"업무 시간대: {format_hhmm(first_ts)} ~ {format_hhmm(last_ts)} (목표 대비 {goal_check['goal_progress_pct']}%{rest_note})"
         )
 
-    if programs:
-        top_apps_str = ", ".join(
-            f"{p['app_display']}({p['duration_text']})" for p in programs[:3]
+    bullets.append(
+        f"몰입 리듬: {rhythm['rhythm_grade']} · 깊은 집중(20분+) {rhythm['deep_work_text']} · 골든타임 {rhythm['golden_hour_text']}"
+    )
+
+    if engagement["has_metric"] and engagement["active_input_ratio"] is not None:
+        bullets.append(
+            f"작업 방식: 적극 편집·입력 {engagement['active_input_ratio']}% ({engagement['active_input_text']}) · 화면 열람 {engagement['passive_view_text']}"
         )
-        bullets.append(f"가장 많이 사용한 프로그램: {top_apps_str}")
 
     if top_work_items:
         top_docs_str = ", ".join(
             f"「{w['work_item']}」({w['duration_text']})" for w in top_work_items[:3]
         )
-        bullets.append(f"주요 작업 내용: {top_docs_str}")
+        bullets.append(f"시간을 가장 많이 쏟은 작업: {top_docs_str}")
 
-    if peak_hour is not None and peak_hour_sec >= 60:
-        bullets.append(
-            f"가장 활발한 시간대: {peak_hour:02d}:00 ~ {(peak_hour + 1) % 24:02d}:00 ({format_duration_ko(peak_hour_sec)} 작업)"
+    if comparison:
+        bullets.append(comparison["summary_line"])
+
+    # 자기 점검 맞춤 코칭 팁 (최대 3개)
+    tips: List[str] = []
+    if goal_check["core_ratio_pct"] >= goal_check["core_ratio_goal_pct"]:
+        tips.append(
+            f"핵심 업무 비중이 {goal_check['core_ratio_pct']}%로 목표({goal_check['core_ratio_goal_pct']}%)를 달성했어요. 좋은 흐름이에요!"
+        )
+    else:
+        gap = round(goal_check["core_ratio_goal_pct"] - goal_check["core_ratio_pct"], 1)
+        tips.append(
+            f"핵심 업무 비중이 목표보다 {gap}%p 낮았어요. 내일은 골든타임({rhythm['golden_hour_text']})에 핵심 문서부터 먼저 열어보는 건 어떨까요?"
         )
 
-    if focus_blocks:
+    if rhythm["fragmented_hour_text"]:
+        tips.append(
+            f"{rhythm['fragmented_hour_text']} 구간에 창 전환이 {rhythm['fragmented_switches']}회로 가장 잦았어요. 메신저·메일을 한 번에 묶어 확인하면 피로가 줄어들어요."
+        )
+    elif rhythm["deep_work_sec"] >= 3600:
+        tips.append(
+            f"20분 이상 끊기지 않은 깊은 집중 시간이 {rhythm['deep_work_text']}이나 쌓였어요. 오늘의 집중 패턴을 유지해 보세요."
+        )
+
+    if goal_check["comm_ratio_pct"] >= 28:
+        tips.append(
+            f"소통·메일·협업 비중이 {goal_check['comm_ratio_pct']}%였어요. 회의나 조율이 많은 날이었다면 오프라인 업무 메모로 함께 남겨두세요."
+        )
+    elif focus_blocks:
         fb = focus_blocks[0]
-        bullets.append(
-            f"최장 집중 구간: {fb['start_time']}~{fb['end_time']} · {fb['category']} 「{fb['main_item']}」 ({fb['duration_text']})"
+        tips.append(
+            f"오늘 가장 몰입했던 순간은 {fb['start_time']}~{fb['end_time']} 「{fb['main_item']}」({fb['duration_text']}) 구간이었어요."
         )
 
-    return headline, bullets
+    return headline, bullets, tips[:3]

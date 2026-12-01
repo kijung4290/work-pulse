@@ -7,6 +7,7 @@
     smtpPresets: {},
     settings: null,
     report: null,
+    reflection: { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [] },
     selectedHour: null,
     paused: false,
     updatePollTimer: null,
@@ -78,6 +79,7 @@
       renderSchedulerStatus(data.scheduler);
       renderUpdater(data.updater, data.data_dir);
       populateCategorySelects();
+      populateCoreCategoryChecks();
     } catch (err) {
       console.error(err);
     }
@@ -97,36 +99,36 @@
     if (paused || live?.status === "paused") {
       dot.classList.add("paused");
       tag.classList.add("paused");
-      stateLbl.textContent = "기록 일시정지됨";
-      appEl.textContent = "재개하면 자동으로 업무를 기록합니다";
-      btnToggle.textContent = "기록 재개하기";
+      stateLbl.textContent = "기록 잠시 멈춤";
+      appEl.textContent = "다시 시작하면 흐름을 기록합니다";
+      btnToggle.textContent = "기록 다시 시작";
       tag.textContent = "PAUSED";
-      ticker.textContent = "현재 백그라운드 업무 기록이 일시정지되어 있습니다.";
+      ticker.textContent = "현재 업무 흐름 기록을 잠시 멈춰 두었습니다.";
       return;
     }
 
-    btnToggle.textContent = "기록 일시정지";
+    btnToggle.textContent = "잠시 멈추기";
     if (live?.status === "idle") {
       dot.classList.add("idle");
-      stateLbl.textContent = "자리 비움 감지";
-      appEl.textContent = live.work_item || "키보드/마우스 입력 없음";
-      tag.textContent = "IDLE";
-      ticker.textContent = `자리 비움 상태 (${live.idle_sec || 0}초 입력 없음)`;
+      stateLbl.textContent = "휴식 · 오프라인";
+      appEl.textContent = live.work_item || "PC 미사용 중";
+      tag.textContent = "REST";
+      ticker.textContent = `휴식 또는 PC 밖 업무 중 (${live.idle_sec || 0}초)`;
     } else if (live?.status === "excluded") {
       stateLbl.textContent = "민감 창 보호 중";
       appEl.textContent = "기록 제외 규칙 적용됨";
       tag.textContent = "SAFE";
       ticker.textContent = "개인정보 보호 필터가 적용된 창이어서 기록하지 않고 있습니다.";
     } else if (live?.app_display) {
-      stateLbl.textContent = "업무 기록 중";
+      stateLbl.textContent = "흐름 기록 중";
       appEl.textContent = `${live.app_display} · ${live.category}`;
       tag.textContent = "LIVE";
-      ticker.textContent = `지금 작업 중: [${live.category}] ${live.app_display} — ${live.work_item}`;
+      ticker.textContent = `지금 집중 중: [${live.category}] ${live.app_display} — ${live.work_item}`;
     } else {
-      stateLbl.textContent = "업무 기록 중";
+      stateLbl.textContent = "흐름 기록 중";
       appEl.textContent = "활성 창 감지 중…";
       tag.textContent = "LIVE";
-      ticker.textContent = "백그라운드에서 현재 사용 중인 프로그램을 감지하고 있습니다…";
+      ticker.textContent = "나의 업무 리듬을 조용히 기록하고 있습니다…";
     }
   }
 
@@ -134,14 +136,14 @@
     const rail = $("#railScheduleInfo");
     const bar = $("#nextRunInfo");
     if (!sched || !sched.enabled) {
-      rail.textContent = "예약 메일: 꺼짐";
+      rail.textContent = "회고 메일 예약: 꺼짐";
       bar.textContent = "다음 예약 발송: 비활성화됨 (예약 켜기를 활성화하고 저장해 주세요)";
       return;
     }
     const scopeKo = sched.scope === "weekly" ? "주간" : "일간";
     const nextTxt = sched.next_run || "예정 없음";
-    rail.textContent = `예약 메일(${scopeKo}): ${nextTxt}`;
-    bar.innerHTML = `다음 자동 발송 예정: <strong class="mono">${esc(nextTxt)}</strong> (${scopeKo} 보고서)` +
+    rail.textContent = `회고 메일(${scopeKo}): ${nextTxt}`;
+    bar.innerHTML = `다음 자동 발송 예정: <strong class="mono">${esc(nextTxt)}</strong> (${scopeKo} 돌아보기)` +
       (sched.last_error ? ` · <span style="color:#DC2626">최근 오류: ${esc(sched.last_error)}</span>` : "");
   }
 
@@ -195,6 +197,22 @@
     });
   }
 
+  function populateCoreCategoryChecks() {
+    const wrap = $("#coreCategoryChecks");
+    if (!wrap || wrap.dataset.populated === "1" || !state.categories.length) return;
+    const activeCore = new Set(state.settings?.goals?.core_categories || [
+      "문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"
+    ]);
+    wrap.innerHTML = state.categories.map((c) => `
+      <label class="core-cat-toggle">
+        <input type="checkbox" class="chk-core-cat" value="${esc(c.id)}" ${activeCore.has(c.id) ? "checked" : ""}>
+        <span class="cat-dot" style="background:${esc(c.color)}"></span>
+        <span>${esc(c.id)}</span>
+      </label>
+    `).join("");
+    wrap.dataset.populated = "1";
+  }
+
   // --- Report Data & Overview Rendering ---
   async function loadReport() {
     if (!state.date) return;
@@ -202,6 +220,7 @@
       const data = await api(`/api/report?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`);
       state.report = data;
       renderOverview(data.analysis);
+      renderReflection(data.reflection);
       renderTimeline(data.timeline);
       if (state.view === "mail") {
         loadEmailPreview();
@@ -212,19 +231,52 @@
   }
 
   function renderOverview(a) {
-    const scopeKo = state.scope === "weekly" ? "최근 7일 주간 업무 브리프" : "일간 업무 브리프";
+    const scopeKo = state.scope === "weekly" ? "최근 7일 업무 돌아보기" : "오늘의 업무 돌아보기";
     const dateRange = a.start_date === a.end_date ? a.start_date : `${a.start_date} ~ ${a.end_date}`;
     $("#briefPeriodEyebrow").textContent = `${scopeKo} · ${dateRange}`;
     $("#briefHeadline").textContent = a.summary_headline;
+
+    const compPill = $("#comparisonPill");
+    if (a.comparison?.summary_line) {
+      compPill.textContent = a.comparison.summary_line;
+      compPill.classList.remove("hidden");
+    } else {
+      compPill.classList.add("hidden");
+    }
 
     $("#briefBullets").innerHTML = (a.summary_bullets || [])
       .map((b) => `<li>${esc(b)}</li>`)
       .join("");
 
-    $("#kpiActive").textContent = a.total_active_text;
-    $("#kpiWindow").textContent = a.first_active === "-" ? "-" : `${a.first_active} ~ ${a.last_active}`;
-    $("#kpiFocus").textContent = `${a.focus_ratio}%`;
-    $("#kpiIdle").textContent = a.total_idle_text;
+    // Self-Check 4 KPIs
+    const gc = a.goal_check || {};
+    const rh = a.rhythm || {};
+    const eng = a.engagement || {};
+
+    $("#kpiGoalTarget").textContent = `(목표 ${gc.goal_target_text || "-"})`;
+    $("#kpiGoalPct").textContent = `${gc.goal_progress_pct ?? 0}%`;
+    $("#kpiGoalBar").style.width = `${Math.min(100, gc.goal_progress_pct || 0)}%`;
+    const offSub = gc.offline_total_min > 0 ? ` + 오프라인 ${gc.offline_total_text}` : "";
+    $("#kpiTotalWork").textContent = `PC ${a.total_active_text}${offSub}`;
+
+    $("#kpiRhythmGrade").textContent = rh.rhythm_grade || "-";
+    $("#kpiDeepWork").textContent = `깊은 집중(20분+) ${rh.deep_work_text || "0분"}`;
+
+    $("#kpiGoldenHour").textContent = rh.golden_hour_text || "-";
+    $("#kpiSwitches").textContent = `평균 집중 ${rh.avg_focus_text || "-"} · 전환 ${rh.switches_per_hour ?? 0}회/h`;
+
+    $("#kpiEngagePct").textContent = eng.active_input_ratio != null ? `${eng.active_input_ratio}%` : "-";
+    $("#kpiCoreRatio").textContent = `핵심 업무 ${gc.core_ratio_pct ?? 0}% (목표 ${gc.core_ratio_goal_pct ?? 65}%)`;
+
+    // Coaching Tips Strip
+    const strip = $("#coachingStrip");
+    const tips = a.coaching_tips || [];
+    if (tips.length) {
+      $("#coachingList").innerHTML = tips.map((t) => `<li>${esc(t)}</li>`).join("");
+      strip.classList.remove("hidden");
+    } else {
+      strip.classList.add("hidden");
+    }
 
     renderHourlyRibbon(a.hourly, a.categories);
     renderCategoryBars(a.categories);
@@ -233,6 +285,58 @@
     renderFocusBlocks(a.focus_blocks);
   }
 
+  // --- Reflection & Offline Work ---
+  function renderReflection(ref) {
+    const r = ref || { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [], updated_at: "" };
+    state.reflection = {
+      mood: Number(r.mood || 0),
+      done_well: r.done_well || "",
+      tomorrow_first: r.tomorrow_first || "",
+      offline_activities: Array.isArray(r.offline_activities) ? [...r.offline_activities] : [],
+    };
+    $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+    $("#refDoneWell").value = state.reflection.done_well;
+    $("#refTomorrowFirst").value = state.reflection.tomorrow_first;
+    $("#refSavedStamp").textContent = r.updated_at ? `마지막 저장: ${r.updated_at}` : "";
+    renderOfflineChips();
+  }
+
+  function renderOfflineChips() {
+    const wrap = $("#offlineChips");
+    const list = state.reflection.offline_activities || [];
+    if (!list.length) {
+      wrap.innerHTML = '<span class="card-sub">추가된 오프라인 업무가 없습니다. (회의·상담·외근 등을 입력해 보세요)</span>';
+      return;
+    }
+    wrap.innerHTML = list.map((item, idx) => `
+      <span class="offline-chip">
+        <span>${esc(item.kind)} · ${esc(item.title)} (${item.minutes}분)</span>
+        <button type="button" class="btn-del-off" data-idx="${idx}" aria-label="삭제">×</button>
+      </span>
+    `).join("");
+
+    $$(".btn-del-off").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.idx);
+        state.reflection.offline_activities.splice(idx, 1);
+        renderOfflineChips();
+      });
+    });
+  }
+
+  async function saveReflectionNow() {
+    state.reflection.done_well = $("#refDoneWell").value.trim();
+    state.reflection.tomorrow_first = $("#refTomorrowFirst").value.trim();
+    const res = await api(`/api/reflection/${encodeURIComponent(state.date)}`, {
+      method: "PUT",
+      body: JSON.stringify(state.reflection),
+    });
+    renderReflection(res.reflection);
+    showToast("오늘의 셀프 회고와 오프라인 업무를 저장했습니다.");
+    await loadReport();
+  }
+
+  // --- Ribbon, Bars, Tables ---
   function renderHourlyRibbon(hourly, categories) {
     const legend = $("#categoryLegend");
     legend.innerHTML = (categories || []).slice(0, 6).map((c) => `
@@ -291,8 +395,9 @@
       .slice(0, 3)
       .map((s) => `${s.category}(${Math.max(1, Math.round(s.seconds / 60))}분)`)
       .join(" · ");
+    const swTxt = h.switches ? ` · 전환 ${h.switches}회` : "";
     const docTxt = h.top_item ? ` — 주요 작업: 「${h.top_item}」` : "";
-    $("#inspText").textContent = `총 ${h.duration_text} 작업 · ${segDesc}${docTxt}`;
+    $("#inspText").textContent = `총 ${h.duration_text} 작업${swTxt} · ${segDesc}${docTxt}`;
   }
 
   function renderCategoryBars(cats) {
@@ -303,12 +408,13 @@
     }
     wrap.innerHTML = cats.map((c) => {
       const topTxt = (c.top_items || []).map((i) => i.title).join(", ");
+      const coreTag = c.is_core ? '<span class="core-badge">핵심</span>' : "";
       return `
         <div class="bar-row">
           <div class="bar-row-top">
             <span class="bar-name">
               <span class="legend-swatch" style="background:${esc(c.color)}"></span>
-              ${esc(c.category)}
+              ${esc(c.category)}${coreTag}
             </span>
             <span class="bar-val mono">${esc(c.duration_text)} <span>(${c.percent}%)</span></span>
           </div>
@@ -393,7 +499,7 @@
     });
 
     if (!filtered.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty-state">조건에 맞는 활동 기록이 없습니다.</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty-state">조건에 맞는 기록이 없습니다.</td></tr>';
       return;
     }
 
@@ -401,9 +507,10 @@
       const durText = s.duration_sec >= 60
         ? `${Math.floor(s.duration_sec / 60)}분 ${s.duration_sec % 60}초`
         : `${s.duration_sec}초`;
-      const actionBtn = s.is_idle
+      const reclassBtn = s.is_idle
         ? ""
         : `<button type="button" class="btn-secondary btn-sm btn-reclassify" data-app="${esc(s.app_name)}" data-title="${esc(s.work_item)}" data-cat="${esc(s.category)}">분류 변경</button>`;
+      const delBtn = `<button type="button" class="btn-danger-ghost btn-sm btn-del-session" data-id="${s.id}">삭제</button>`;
       return `
         <tr>
           <td class="mono">${esc(s.start_time)} ~ ${esc(s.end_time)}</td>
@@ -411,7 +518,7 @@
           <td><strong>${esc(s.app_display)}</strong></td>
           <td><span class="cat-chip">${esc(s.category)}</span></td>
           <td class="work-title-cell" title="${esc(s.window_title || s.work_item)}">${esc(s.work_item)}</td>
-          <td>${actionBtn}</td>
+          <td><div class="row-actions">${reclassBtn}${delBtn}</div></td>
         </tr>
       `;
     }).join("");
@@ -419,6 +526,14 @@
     $$(".btn-reclassify").forEach((btn) => {
       btn.addEventListener("click", () => {
         openRuleModal(btn.dataset.app, btn.dataset.title, btn.dataset.cat);
+      });
+    });
+
+    $$(".btn-del-session").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/sessions/item/${btn.dataset.id}`, { method: "DELETE" });
+        showToast("해당 기록 1건을 삭제했습니다.");
+        loadReport();
       });
     });
   }
@@ -463,10 +578,18 @@
     const s = data.settings;
     state.settings = s;
 
+    // Goals
+    $("#goalFocusMin").value = s.goals?.daily_focus_goal_min ?? 240;
+    $("#goalCorePct").value = s.goals?.core_ratio_goal_pct ?? 65;
+    const coreWrap = $("#coreCategoryChecks");
+    if (coreWrap) {
+      coreWrap.dataset.populated = "0";
+      populateCoreCategoryChecks();
+    }
+
     // Profile & Tracking
     $("#profName").value = s.profile?.user_name || "";
     $("#profDept").value = s.profile?.department || "";
-    $("#profPc").value = s.profile?.pc_label || "";
     $("#trackIdleMin").value = Math.max(1, Math.round((s.tracking?.idle_threshold_sec || 180) / 60));
     $("#trackPollSec").value = s.tracking?.poll_interval_sec || 2;
     $("#chkAutoStart").checked = Boolean(s.tracking?.auto_start);
@@ -498,7 +621,7 @@
     $("#mailPass").value = "";
     $("#pwSavedBadge").classList.toggle("hidden", !m.has_password);
     $("#mailTo").value = m.to_emails || "";
-    $("#mailFromName").value = m.from_name || "워크펄스 업무 리포트";
+    $("#mailFromName").value = m.from_name || "워크펄스 하루 회고";
     $("#mailIncludeDetails").checked = Boolean(m.include_window_details ?? true);
   }
 
@@ -523,7 +646,7 @@
       security: $("#mailSecurity").value,
       username: $("#mailUser").value.trim(),
       from_email: $("#mailUser").value.trim(),
-      from_name: $("#mailFromName").value.trim() || "워크펄스 업무 리포트",
+      from_name: $("#mailFromName").value.trim() || "워크펄스 하루 회고",
       to_emails: $("#mailTo").value.trim(),
       include_window_details: $("#mailIncludeDetails").checked,
     };
@@ -587,7 +710,6 @@
     }
   }
 
-  // --- Custom Rules ---
   async function loadRules() {
     try {
       const data = await api("/api/rules");
@@ -660,20 +782,46 @@
       });
       state.paused = res.paused;
       renderLive(res.live, res.paused);
-      showToast(res.paused ? "업무 기록을 일시정지했습니다." : "업무 기록을 재개했습니다.");
+      showToast(res.paused ? "업무 기록을 잠시 멈췄습니다." : "업무 기록을 다시 시작했습니다.");
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
+  // Reflection interactions
+  $$(".mood-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = Number(btn.dataset.mood);
+      state.reflection.mood = state.reflection.mood === m ? 0 : m;
+      $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+    });
+  });
+
+  $("#btnAddOffline").addEventListener("click", () => {
+    const title = $("#offTitle").value.trim();
+    const minutes = Math.max(1, Number($("#offMinutes").value) || 0);
+    const kind = $("#offKind").value;
+    if (!title) {
+      showToast("오프라인 업무 내용을 입력해 주세요.", true);
+      return;
+    }
+    state.reflection.offline_activities.push({ kind, title, minutes });
+    $("#offTitle").value = "";
+    renderOfflineChips();
+  });
+
+  $("#btnSaveReflection").addEventListener("click", () => {
+    saveReflectionNow().catch((err) => showToast(err.message, true));
+  });
+
   async function triggerSendNow(scope) {
     try {
-      showToast("업무 보고서 메일을 발송하고 있습니다…");
+      showToast("하루 회고 메일을 보내고 있습니다…");
       const res = await api("/api/mail/send-now", {
         method: "POST",
         body: JSON.stringify({ scope, date: state.date }),
       });
-      showToast(`보고서 발송 완료 (${res.date_range})`);
+      showToast(`회고 메일 발송 완료 (${res.date_range})`);
       loadMailLogs();
     } catch (err) {
       showToast(err.message, true);
@@ -720,10 +868,30 @@
   $("#chkShowIdle").addEventListener("change", () => renderTimeline(state.report?.timeline || []));
 
   $("#btnClearDate").addEventListener("click", async () => {
-    if (!confirm(`${state.date} 날짜의 기록을 모두 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    if (!confirm(`${state.date} 날짜의 PC 기록을 모두 삭제할까요? 되돌릴 수 없습니다.`)) return;
     await api(`/api/sessions/${encodeURIComponent(state.date)}`, { method: "DELETE" });
     showToast(`${state.date} 기록을 삭제했습니다.`);
     loadReport();
+  });
+
+  $("#btnSaveGoals").addEventListener("click", async () => {
+    try {
+      const coreCats = $$(".chk-core-cat:checked").map((el) => el.value);
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          goals: {
+            daily_focus_goal_min: Math.max(30, Number($("#goalFocusMin").value) || 240),
+            core_ratio_goal_pct: Math.max(10, Math.min(100, Number($("#goalCorePct").value) || 65)),
+            core_categories: coreCats,
+          },
+        }),
+      });
+      showToast("나의 업무 목표를 저장했습니다.");
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   $("#btnSaveGeneral").addEventListener("click", async () => {
@@ -734,7 +902,6 @@
           profile: {
             user_name: $("#profName").value.trim(),
             department: $("#profDept").value.trim(),
-            pc_label: $("#profPc").value.trim() || "내 업무 PC",
           },
           tracking: {
             idle_threshold_sec: Math.max(60, (Number($("#trackIdleMin").value) || 3) * 60),
@@ -823,23 +990,25 @@
   $("#btnBannerInstall").addEventListener("click", installUpdateNow);
 
   $("#btnQuitApp").addEventListener("click", async () => {
-    if (!confirm("백그라운드 업무 기록과 메일 예약 발송까지 모두 종료할까요?")) return;
+    if (!confirm("백그라운드 업무 기록과 회고 메일 예약을 모두 종료할까요?")) return;
     await api("/api/app/quit", { method: "POST" });
     showToast("워크펄스를 종료합니다…");
   });
 
-  // --- Bootstrap ---
   async function boot() {
     await refreshStatus();
     await loadSettings();
     await loadReport();
     await loadRules();
 
-    // 실시간 라이브 상태 3초 주기 갱신, 보고서 20초 주기 갱신
     setInterval(refreshStatus, 3000);
     setInterval(() => {
       if (state.view === "overview" || state.view === "timeline") {
-        loadReport();
+        // 입력 중 덮어쓰기 방지: 회고 입력칸에 포커스가 없을 때만 자동 새로고침
+        const activeId = document.activeElement?.id || "";
+        if (!["refDoneWell", "refTomorrowFirst", "offTitle"].includes(activeId)) {
+          loadReport();
+        }
       }
     }, 20000);
   }

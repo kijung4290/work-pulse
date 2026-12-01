@@ -20,10 +20,17 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from analyzer import CATEGORY_META, analyze_sessions
+from analyzer import CATEGORY_META
 from autostart import is_autostart_enabled, set_autostart
 from config import SETTINGS, get_data_dir
-from mailer import SMTP_PRESETS, build_report_email, resolve_report_range, send_test_email, send_work_report
+from mailer import (
+    SMTP_PRESETS,
+    build_context_analysis,
+    build_report_email,
+    resolve_report_range,
+    send_test_email,
+    send_work_report,
+)
 from scheduler import SCHEDULER
 from storage import STORE
 from tracker import TRACKER
@@ -118,13 +125,10 @@ def api_report(
 ) -> Dict[str, Any]:
     target = date or datetime.now().strftime("%Y-%m-%d")
     try:
-        start_d, end_d = resolve_report_range(scope, target)
+        analysis, reflection, sessions = build_context_analysis(scope=scope, target_date=target)
     except ValueError:
         raise HTTPException(status_code=400, detail="날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).")
 
-    sessions = STORE.get_sessions(start_d, end_d, include_idle=True)
-    analysis = analyze_sessions(sessions, start_d, end_d)
-    # 타임라인은 최신 순으로 최대 400건 반환
     timeline = []
     for s in reversed(sessions[-400:]):
         timeline.append({
@@ -137,6 +141,7 @@ def api_report(
         "ok": True,
         "scope": scope,
         "analysis": analysis,
+        "reflection": reflection,
         "timeline": timeline,
         "available_dates": STORE.get_available_dates(limit=90),
     }
@@ -148,17 +153,45 @@ def api_email_preview(
     scope: str = Query(default="daily"),
 ) -> Dict[str, Any]:
     target = date or datetime.now().strftime("%Y-%m-%d")
-    start_d, end_d = resolve_report_range(scope, target)
-    sessions = STORE.get_sessions(start_d, end_d, include_idle=True)
-    analysis = analyze_sessions(sessions, start_d, end_d)
-    subject, plain_text, html_body = build_report_email(analysis, SETTINGS.get(), scope=scope)
+    cfg = SETTINGS.get()
+    analysis, reflection, _ = build_context_analysis(scope=scope, target_date=target, cfg=cfg)
+    subject, plain_text, html_body = build_report_email(analysis, cfg, scope=scope, reflection=reflection)
+    date_range = (
+        analysis["start_date"]
+        if analysis["start_date"] == analysis["end_date"]
+        else f"{analysis['start_date']} ~ {analysis['end_date']}"
+    )
     return {
         "ok": True,
         "subject": subject,
         "plain_text": plain_text,
         "html_body": html_body,
-        "date_range": start_d if start_d == end_d else f"{start_d} ~ {end_d}",
+        "date_range": date_range,
     }
+
+
+class ReflectionReq(BaseModel):
+    mood: int = 0
+    done_well: str = ""
+    tomorrow_first: str = ""
+    offline_activities: list[Dict[str, Any]] = []
+
+
+@app.get("/api/reflection/{date_str}")
+def api_get_reflection(date_str: str) -> Dict[str, Any]:
+    return {"ok": True, "reflection": STORE.get_reflection(date_str)}
+
+
+@app.put("/api/reflection/{date_str}")
+def api_save_reflection(date_str: str, body: ReflectionReq) -> Dict[str, Any]:
+    saved = STORE.save_reflection(
+        date_str=date_str,
+        mood=body.mood,
+        done_well=body.done_well,
+        tomorrow_first=body.tomorrow_first,
+        offline_activities=body.offline_activities,
+    )
+    return {"ok": True, "reflection": saved}
 
 
 @app.get("/api/export/csv")
@@ -175,6 +208,12 @@ def api_export_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@app.delete("/api/sessions/item/{session_id}")
+def api_delete_session_item(session_id: int) -> Dict[str, Any]:
+    ok = STORE.delete_session(session_id)
+    return {"ok": ok}
 
 
 @app.delete("/api/sessions/{date_str}")

@@ -1,6 +1,7 @@
 """
 워크펄스(WorkPulse) · 로컬 SQLite 저장소
-- activity_sessions: 연속 활동 세션 병합 저장 (일별·기간별 빠른 조회)
+- activity_sessions: 연속 활동 세션 병합 저장 (active_input_sec 포함, v1.0.0 DB 자동 마이그레이션)
+- daily_reflections: 오늘의 한 줄 회고 · 내일 먼저 할 일 · 오프라인 업무(회의/상담 등) 기록
 - custom_rules: 사용자 정의 업무 카테고리 분류 규칙
 - mail_logs: 예약/수동 메일 보고서 발송 이력 및 중복 발송 방지 키
 """
@@ -9,10 +10,11 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -47,6 +49,7 @@ class ActivityStore:
                     start_ts REAL NOT NULL,
                     end_ts REAL NOT NULL,
                     duration_sec INTEGER NOT NULL,
+                    active_input_sec INTEGER NOT NULL DEFAULT 0,
                     app_name TEXT NOT NULL,
                     app_display TEXT NOT NULL,
                     window_title TEXT NOT NULL,
@@ -56,6 +59,15 @@ class ActivityStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_date ON activity_sessions(date_str);
                 CREATE INDEX IF NOT EXISTS idx_sessions_start ON activity_sessions(start_ts);
+
+                CREATE TABLE IF NOT EXISTS daily_reflections (
+                    date_str TEXT PRIMARY KEY,
+                    mood INTEGER NOT NULL DEFAULT 0,
+                    done_well TEXT NOT NULL DEFAULT '',
+                    tomorrow_first TEXT NOT NULL DEFAULT '',
+                    offline_activities TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
 
                 CREATE TABLE IF NOT EXISTS custom_rules (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,6 +92,15 @@ class ActivityStore:
                 CREATE INDEX IF NOT EXISTS idx_mail_slot ON mail_logs(slot_key);
                 """
             )
+            # v1.0.0 DB 자동 마이그레이션: active_input_sec 컬럼 누락 시 추가
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(activity_sessions)").fetchall()
+            }
+            if "active_input_sec" not in cols:
+                conn.execute(
+                    "ALTER TABLE activity_sessions ADD COLUMN active_input_sec INTEGER NOT NULL DEFAULT 0"
+                )
 
     def record_sample(
         self,
@@ -92,21 +113,23 @@ class ActivityStore:
         work_item: str,
         category: str,
         is_idle: bool = False,
+        active_input_sec: Optional[int] = None,
         merge_gap_sec: int = 15,
     ) -> int:
-        """
-        직전 세션과 동일한 날짜·앱·작업 항목·유휴 상태이고 시간 간격이 merge_gap_sec 이내면 병합,
-        아니면 새 세션으로 저장한다.
-        """
         dt = datetime.fromtimestamp(ts)
         date_str = dt.strftime("%Y-%m-%d")
-        end_ts = ts + max(1, int(duration_sec))
+        dur = max(1, int(duration_sec))
+        end_ts = ts + dur
         idle_int = 1 if is_idle else 0
+        if active_input_sec is None:
+            input_sec = 0 if is_idle else dur
+        else:
+            input_sec = 0 if is_idle else max(0, min(dur, int(active_input_sec)))
 
         with self._lock, self._connect() as conn:
             last = conn.execute(
                 """
-                SELECT id, date_str, start_ts, end_ts, duration_sec,
+                SELECT id, date_str, start_ts, end_ts, duration_sec, active_input_sec,
                        app_name, window_title, work_item, category, is_idle
                 FROM activity_sessions
                 ORDER BY id DESC
@@ -125,29 +148,31 @@ class ActivityStore:
                 and (ts - float(last["end_ts"])) >= -5
             ):
                 new_end = max(float(last["end_ts"]), end_ts)
-                new_dur = int(last["duration_sec"]) + max(1, int(duration_sec))
+                new_dur = int(last["duration_sec"]) + dur
+                new_input = int(last["active_input_sec"] or 0) + input_sec
                 conn.execute(
                     """
                     UPDATE activity_sessions
-                    SET end_ts = ?, duration_sec = ?, window_title = ?
+                    SET end_ts = ?, duration_sec = ?, active_input_sec = ?, window_title = ?
                     WHERE id = ?
                     """,
-                    (new_end, new_dur, window_title or last["window_title"], last["id"]),
+                    (new_end, new_dur, new_input, window_title or last["window_title"], last["id"]),
                 )
                 return int(last["id"])
 
             cur = conn.execute(
                 """
                 INSERT INTO activity_sessions (
-                    date_str, start_ts, end_ts, duration_sec,
+                    date_str, start_ts, end_ts, duration_sec, active_input_sec,
                     app_name, app_display, window_title, work_item, category, is_idle
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     date_str,
                     ts,
                     end_ts,
-                    max(1, int(duration_sec)),
+                    dur,
+                    input_sec,
                     app_name,
                     app_display,
                     window_title,
@@ -167,7 +192,7 @@ class ActivityStore:
         end_d = end_date or start_date
         with self._lock, self._connect() as conn:
             sql = """
-                SELECT id, date_str, start_ts, end_ts, duration_sec,
+                SELECT id, date_str, start_ts, end_ts, duration_sec, active_input_sec,
                        app_name, app_display, window_title, work_item, category, is_idle
                 FROM activity_sessions
                 WHERE date_str >= ? AND date_str <= ?
@@ -196,6 +221,11 @@ class ActivityStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def delete_session(self, session_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM activity_sessions WHERE id = ?", (int(session_id),))
+            return cur.rowcount > 0
+
     def clear_date(self, date_str: str) -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM activity_sessions WHERE date_str = ?", (date_str,))
@@ -206,8 +236,8 @@ class ActivityStore:
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([
-            "날짜", "시작 시각", "종료 시각", "소요(초)", "프로그램", "실행파일",
-            "업무 분류", "주요 작업", "창 제목", "상태",
+            "날짜", "시작 시각", "종료 시각", "소요(초)", "적극편집(초)", "프로그램", "실행파일",
+            "업무 분류", "주요 작업", "창 제목", "구분",
         ])
         for s in sessions:
             st = datetime.fromtimestamp(s["start_ts"]).strftime("%H:%M:%S")
@@ -217,14 +247,107 @@ class ActivityStore:
                 st,
                 et,
                 s["duration_sec"],
+                s.get("active_input_sec", 0),
                 s["app_display"],
                 s["app_name"],
                 s["category"],
                 s["work_item"],
                 s["window_title"],
-                "자리 비움" if s["is_idle"] else "작업",
+                "휴식·오프라인" if s["is_idle"] else "PC 작업",
             ])
         return "\ufeff" + buf.getvalue()
+
+    # --- 오늘의 셀프 회고 & 오프라인 업무 기록 ---
+
+    def _decode_reflection(self, date_str: str, row: Optional[sqlite3.Row]) -> Dict[str, Any]:
+        if row is None:
+            return {
+                "date_str": date_str,
+                "mood": 0,
+                "done_well": "",
+                "tomorrow_first": "",
+                "offline_activities": [],
+                "updated_at": "",
+            }
+        try:
+            offline = json.loads(row["offline_activities"] or "[]")
+            if not isinstance(offline, list):
+                offline = []
+        except Exception:
+            offline = []
+        return {
+            "date_str": row["date_str"],
+            "mood": int(row["mood"] or 0),
+            "done_well": str(row["done_well"] or ""),
+            "tomorrow_first": str(row["tomorrow_first"] or ""),
+            "offline_activities": offline,
+            "updated_at": str(row["updated_at"] or ""),
+        }
+
+    def get_reflection(self, date_str: str) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT date_str, mood, done_well, tomorrow_first, offline_activities, updated_at FROM daily_reflections WHERE date_str = ?",
+                (date_str,),
+            ).fetchone()
+            return self._decode_reflection(date_str, row)
+
+    def get_reflections_range(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_str, mood, done_well, tomorrow_first, offline_activities, updated_at
+                FROM daily_reflections
+                WHERE date_str >= ? AND date_str <= ?
+                ORDER BY date_str DESC
+                """,
+                (start_date, end_date),
+            ).fetchall()
+            return [self._decode_reflection(r["date_str"], r) for r in rows]
+
+    def save_reflection(
+        self,
+        *,
+        date_str: str,
+        mood: int = 0,
+        done_well: str = "",
+        tomorrow_first: str = "",
+        offline_activities: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        mood_val = max(0, min(5, int(mood or 0)))
+        clean_offline: List[Dict[str, Any]] = []
+        for item in offline_activities or []:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()[:100]
+            kind = str(item.get("kind") or "오프라인 업무").strip()[:30]
+            minutes = max(1, min(720, int(item.get("minutes") or 0)))
+            if title and minutes > 0:
+                clean_offline.append({"kind": kind, "title": title, "minutes": minutes})
+
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_reflections (date_str, mood, done_well, tomorrow_first, offline_activities, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(date_str) DO UPDATE SET
+                    mood = excluded.mood,
+                    done_well = excluded.done_well,
+                    tomorrow_first = excluded.tomorrow_first,
+                    offline_activities = excluded.offline_activities,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    date_str,
+                    mood_val,
+                    str(done_well or "").strip()[:1500],
+                    str(tomorrow_first or "").strip()[:800],
+                    json.dumps(clean_offline, ensure_ascii=False),
+                    now,
+                ),
+            )
+        return self.get_reflection(date_str)
 
     # --- 사용자 정의 분류 규칙 ---
 
@@ -253,7 +376,6 @@ class ActivityStore:
                 (mtype, pat, cat, label.strip(), now),
             )
             rule_id = int(cur.lastrowid)
-            # 기존 기록도 즉시 재분류 반영
             if mtype == "app":
                 conn.execute(
                     "UPDATE activity_sessions SET category = ? WHERE LOWER(app_name) = LOWER(?) AND is_idle = 0",

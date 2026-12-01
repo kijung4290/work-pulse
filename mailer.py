@@ -1,7 +1,7 @@
 """
-워크펄스(WorkPulse) · 업무 보고서 HTML/텍스트 생성 및 SMTP 메일 발송 모듈
-- Gmail / 네이버 / 다음·카카오 / Outlook / 직접 입력 SMTP 프리셋 지원
-- Gmail·네이버·Outlook·모바일 메일 클라이언트 호환 인라인 스타일 HTML 보고서 생성
+워크펄스(WorkPulse) · 자기 점검 업무 회고 메일 생성 및 SMTP 발송 모듈 (v1.1.0)
+- 감시 보고서가 아닌 '나를 위한 하루 업무 돌아보기' 톤의 HTML/텍스트 메일 생성
+- 내가 적은 오늘의 회고·내일 먼저 할 일·오프라인 업무·몰입 진단·7일 평균 비교를 함께 발송
 """
 
 from __future__ import annotations
@@ -58,6 +58,14 @@ SMTP_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+MOOD_LABELS = {
+    1: "지침 (1/5)",
+    2: "조금 버거움 (2/5)",
+    3: "무난함 (3/5)",
+    4: "만족스러움 (4/5)",
+    5: "최고의 몰입 (5/5)",
+}
+
 
 def resolve_report_range(scope: str = "daily", target_date: Optional[str] = None) -> Tuple[str, str]:
     base_dt = datetime.strptime(target_date, "%Y-%m-%d") if target_date else datetime.now()
@@ -68,64 +76,123 @@ def resolve_report_range(scope: str = "daily", target_date: Optional[str] = None
     return end_d, end_d
 
 
+def build_context_analysis(
+    scope: str = "daily",
+    target_date: Optional[str] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
+    """
+    기간 내 세션 + 직전 7일 비교 기준선 + 오늘의 셀프 회고 + 목표 설정을 모두 결합해 분석한다.
+    반환: (analysis, reflection, sessions)
+    """
+    settings = cfg or SETTINGS.get()
+    start_d, end_d = resolve_report_range(scope, target_date)
+    sessions = STORE.get_sessions(start_d, end_d, include_idle=True)
+
+    # 일간 조회 시 직전 7일 평균 비교용 세션 로드
+    baseline_sessions = None
+    if start_d == end_d:
+        dt = datetime.strptime(end_d, "%Y-%m-%d")
+        b_start = (dt - timedelta(days=7)).strftime("%Y-%m-%d")
+        b_end = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        baseline_sessions = STORE.get_sessions(b_start, b_end, include_idle=False)
+        reflection = STORE.get_reflection(end_d)
+    else:
+        refs = STORE.get_reflections_range(start_d, end_d)
+        all_offline: List[Dict[str, Any]] = []
+        for r in refs:
+            all_offline.extend(r.get("offline_activities") or [])
+        latest = refs[0] if refs else STORE.get_reflection(end_d)
+        reflection = {
+            **latest,
+            "offline_activities": all_offline,
+        }
+
+    analysis = analyze_sessions(
+        sessions,
+        start_d,
+        end_d,
+        goals=settings.get("goals"),
+        reflection=reflection,
+        baseline_sessions=baseline_sessions,
+    )
+    return analysis, reflection, sessions
+
+
 def build_report_email(
     analysis: Dict[str, Any],
     settings: Dict[str, Any],
     scope: str = "daily",
+    reflection: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str, str]:
-    """
-    반환: (subject, plain_text, html_body)
-    """
     profile = settings.get("profile") or {}
     mail_cfg = settings.get("mail") or {}
     include_details = bool(mail_cfg.get("include_window_details", True))
+    ref = reflection or {}
 
     user_name = str(profile.get("user_name") or "").strip()
     dept = str(profile.get("department") or "").strip()
-    pc_label = str(profile.get("pc_label") or "업무 PC").strip()
-
-    who = " · ".join(x for x in [dept, user_name] if x) or pc_label
-    scope_ko = "주간" if scope == "weekly" else "일간"
+    who = " · ".join(x for x in [dept, user_name] if x) or "나의 업무 기록"
+    scope_ko = "주간" if scope == "weekly" else "오늘의"
     date_label = (
         analysis["start_date"]
         if analysis["start_date"] == analysis["end_date"]
         else f"{analysis['start_date']} ~ {analysis['end_date']}"
     )
-    subject = f"[워크펄스 {scope_ko} 업무보고] {date_label} · {who} ({analysis['total_active_text']})"
+    gc = analysis.get("goal_check") or {}
+    rhythm = analysis.get("rhythm") or {}
+    engagement = analysis.get("engagement") or {}
+    comp = analysis.get("comparison")
+
+    subject = (
+        f"[워크펄스 {scope_ko} 업무 돌아보기] {date_label} · {who} "
+        f"({analysis['total_active_text']}, 핵심 {gc.get('core_ratio_pct', 0)}%)"
+    )
 
     # --- 텍스트 버전 ---
     lines = [
-        f"워크펄스 {scope_ko} 업무 활동 보고서",
-        f"대상: {who} ({pc_label})",
+        f"워크펄스 {scope_ko} 업무 돌아보기",
+        f"기록 주체: {who}",
         f"기간: {date_label}",
         "",
-        "[핵심 요약]",
+        "[오늘의 핵심 요약]",
         analysis["summary_headline"],
     ]
     for b in analysis["summary_bullets"]:
         lines.append(f"- {b}")
 
-    lines.append("")
-    lines.append("[업무 유형별 시간]")
-    if analysis["categories"]:
-        for c in analysis["categories"]:
-            lines.append(f"- {c['category']}: {c['duration_text']} ({c['percent']}%)")
-    else:
-        lines.append("- 기록 없음")
+    if ref.get("done_well") or ref.get("tomorrow_first") or ref.get("offline_activities"):
+        lines.append("")
+        lines.append("[내가 남긴 셀프 회고]")
+        if ref.get("mood"):
+            lines.append(f"- 오늘 컨디션·만족도: {MOOD_LABELS.get(ref['mood'], str(ref['mood']))}")
+        if ref.get("done_well"):
+            lines.append(f"- 잘한 점 / 돌아보기: {ref['done_well']}")
+        if ref.get("tomorrow_first"):
+            lines.append(f"- 내일 가장 먼저 할 일: {ref['tomorrow_first']}")
+        for off in ref.get("offline_activities") or []:
+            lines.append(f"- 오프라인 업무({off.get('kind', '업무')}): {off.get('title', '')} ({off.get('minutes', 0)}분)")
+
+    if analysis.get("coaching_tips"):
+        lines.append("")
+        lines.append("[스스로 점검할 포인트]")
+        for t in analysis["coaching_tips"]:
+            lines.append(f"- {t}")
 
     lines.append("")
-    lines.append("[주요 사용 프로그램]")
-    for p in analysis["programs"][:8]:
-        lines.append(f"- {p['app_display']} [{p['category']}]: {p['duration_text']} ({p['percent']}%)")
+    lines.append("[업무 유형별 시간]")
+    for c in analysis["categories"]:
+        core_tag = " [핵심]" if c.get("is_core") else ""
+        lines.append(f"- {c['category']}{core_tag}: {c['duration_text']} ({c['percent']}%)")
 
     if include_details and analysis["top_work_items"]:
         lines.append("")
-        lines.append("[주요 작업 문서 · 화면]")
+        lines.append("[시간을 가장 많이 쏟은 작업]")
         for w in analysis["top_work_items"][:10]:
             lines.append(f"- {w['work_item']} ({w['app_display']} · {w['duration_text']})")
 
     lines.append("")
-    lines.append("본 보고서는 워크펄스(WorkPulse) 로컬 분석 엔진으로 생성되었습니다. 외부 AI 서버로 데이터를 전송하지 않습니다.")
+    lines.append("본 메일은 내 PC의 워크펄스(WorkPulse)가 100% 로컬 분석으로 정리해 보냈습니다. 키보드 입력 원문은 수집하지 않습니다.")
     plain_text = "\n".join(lines)
 
     # --- HTML 버전 ---
@@ -135,15 +202,68 @@ def build_report_email(
         for b in analysis["summary_bullets"]
     )
 
+    # 셀프 회고 블록
+    ref_section = ""
+    has_ref = bool(ref.get("mood") or ref.get("done_well") or ref.get("tomorrow_first") or ref.get("offline_activities"))
+    if has_ref:
+        ref_parts = []
+        if ref.get("mood"):
+            ref_parts.append(
+                f'<div style="font-size:12px;color:#065F46;font-weight:700;margin-bottom:6px;">오늘의 컨디션 · 만족도: {esc(MOOD_LABELS.get(ref["mood"], ""))}</div>'
+            )
+        if ref.get("done_well"):
+            ref_parts.append(
+                f'<div style="margin:6px 0;"><strong style="color:#0F172A;font-size:13px;">오늘 잘한 점 · 돌아보기</strong><div style="color:#334155;font-size:13.5px;margin-top:3px;line-height:1.6;">{esc(ref["done_well"]).replace(chr(10), "<br>")}</div></div>'
+            )
+        if ref.get("tomorrow_first"):
+            ref_parts.append(
+                f'<div style="margin:10px 0 4px;padding:10px 12px;background:#FFFFFF;border:1px solid #A7F3D0;border-radius:8px;"><strong style="color:#047857;font-size:12.5px;">내일 가장 먼저 할 일 (Next Action)</strong><div style="color:#0F172A;font-size:13.5px;font-weight:600;margin-top:3px;">{esc(ref["tomorrow_first"]).replace(chr(10), "<br>")}</div></div>'
+            )
+        if ref.get("offline_activities"):
+            off_chips = "".join(
+                f'<span style="display:inline-block;margin:3px 6px 3px 0;padding:4px 9px;background:#FFFFFF;border:1px solid #D1FAE5;border-radius:999px;font-size:12px;color:#065F46;">{esc(o.get("kind","업무"))} · {esc(o.get("title",""))} ({int(o.get("minutes",0))}분)</span>'
+                for o in ref["offline_activities"]
+            )
+            ref_parts.append(
+                f'<div style="margin-top:8px;"><strong style="color:#0F172A;font-size:12.5px;display:block;margin-bottom:4px;">PC 밖 오프라인 업무 ({gc.get("offline_total_text","0분")})</strong>{off_chips}</div>'
+            )
+        ref_section = f"""
+        <div style="margin-top:18px;background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:16px 18px;">
+          <div style="font-size:13px;font-weight:800;color:#065F46;letter-spacing:0.02em;margin-bottom:6px;">내가 남긴 오늘의 셀프 회고</div>
+          {"".join(ref_parts)}
+        </div>
+        """
+
+    # 자기 점검 코칭 포인트
+    tips_html = ""
+    if analysis.get("coaching_tips"):
+        tip_items = "".join(
+            f'<li style="margin:5px 0;color:#1E3A8A;font-size:13.5px;line-height:1.55;">{esc(t)}</li>'
+            for t in analysis["coaching_tips"]
+        )
+        comp_line = (
+            f'<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #BFDBFE;font-size:12.5px;color:#1D4ED8;font-weight:600;">{esc(comp["summary_line"])}</div>'
+            if comp
+            else ""
+        )
+        tips_html = f"""
+        <div style="margin-top:18px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:12px;padding:14px 18px;">
+          <div style="font-size:13px;font-weight:800;color:#1D4ED8;margin-bottom:4px;">스스로 점검하는 업무 리듬 포인트</div>
+          <ul style="margin:6px 0 0 18px;padding:0;">{tip_items}</ul>
+          {comp_line}
+        </div>
+        """
+
     cat_rows = ""
     for c in analysis["categories"]:
         w_pct = max(4, min(100, int(round(c["percent"]))))
-        sub_txt = ", ".join(esc(it["title"]) for it in c["top_items"][:2]) if include_details else ""
-        sub_line = (
-            f'<div style="font-size:12px;color:#64748B;margin-top:3px;">주요: {sub_txt}</div>'
-            if sub_txt
+        core_badge = (
+            '<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#EFF6FF;color:#1D4ED8;font-size:10px;font-weight:700;">핵심</span>'
+            if c.get("is_core")
             else ""
         )
+        sub_txt = ", ".join(esc(it["title"]) for it in c["top_items"][:2]) if include_details else ""
+        sub_line = f'<div style="font-size:12px;color:#64748B;margin-top:3px;">주요: {sub_txt}</div>' if sub_txt else ""
         cat_rows += f"""
         <tr>
           <td style="padding:10px 0;border-bottom:1px solid #EEF2F6;">
@@ -151,7 +271,7 @@ def build_report_email(
               <tr>
                 <td style="font-size:14px;font-weight:600;color:#0F172A;">
                   <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:{esc(c['color'])};margin-right:8px;"></span>
-                  {esc(c['category'])}
+                  {esc(c['category'])}{core_badge}
                 </td>
                 <td align="right" style="font-size:13px;font-weight:600;color:#1E293B;white-space:nowrap;">
                   {esc(c['duration_text'])} <span style="color:#64748B;font-weight:400;">({c['percent']}%)</span>
@@ -166,18 +286,7 @@ def build_report_email(
         </tr>
         """
     if not cat_rows:
-        cat_rows = '<tr><td style="padding:12px 0;color:#64748B;font-size:13px;">기록된 활동이 없습니다.</td></tr>'
-
-    app_rows = ""
-    for p in analysis["programs"][:8]:
-        app_rows += f"""
-        <tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #F1F5F9;font-size:13px;font-weight:600;color:#0F172A;">{esc(p['app_display'])}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #F1F5F9;font-size:12px;color:#475569;">{esc(p['category'])}</td>
-          <td align="right" style="padding:8px 10px;border-bottom:1px solid #F1F5F9;font-size:13px;font-weight:600;color:#0F172A;white-space:nowrap;">{esc(p['duration_text'])}</td>
-          <td align="right" style="padding:8px 10px;border-bottom:1px solid #F1F5F9;font-size:12px;color:#64748B;white-space:nowrap;">{p['percent']}%</td>
-        </tr>
-        """
+        cat_rows = '<tr><td style="padding:12px 0;color:#64748B;font-size:13px;">기록된 PC 활동이 없습니다.</td></tr>'
 
     work_section = ""
     if include_details and analysis["top_work_items"]:
@@ -195,14 +304,13 @@ def build_report_email(
             """
         work_section = f"""
         <div style="margin-top:24px;">
-          <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">주요 작업 문서 · 화면 Top 10</div>
+          <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">시간을 가장 많이 쏟은 작업 Top 10</div>
           <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;">
             {work_rows}
           </table>
         </div>
         """
 
-    # 시간대별 미니 막대 (08~21시 중심, 활동 있는 시간 포함)
     active_hours = [h["hour"] for h in analysis["hourly"] if h["active_sec"] > 0]
     h_start = min([8] + active_hours) if active_hours else 9
     h_end = max([19] + active_hours) if active_hours else 18
@@ -220,6 +328,8 @@ def build_report_email(
         </td>
         """
 
+    eng_text = f"{engagement['active_input_ratio']}%" if engagement.get("active_input_ratio") is not None else "-"
+
     html_body = f"""<!DOCTYPE html>
 <html lang="ko">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
@@ -228,46 +338,55 @@ def build_report_email(
     <tr>
       <td align="center">
         <table width="640" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;width:100%;background:#FFFFFF;border-radius:16px;overflow:hidden;border:1px solid #E2E8F0;">
-          <!-- Header -->
           <tr>
             <td style="background:#0F172A;padding:26px 28px;color:#FFFFFF;">
-              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#93C5FD;font-weight:700;">WORKPULSE · {esc(scope_ko)} 업무 리포트</div>
-              <div style="font-size:22px;font-weight:700;margin-top:6px;line-height:1.3;">{esc(date_label)} 업무 활동 보고서</div>
-              <div style="font-size:13px;color:#CBD5E1;margin-top:6px;">{esc(who)} · {esc(pc_label)}</div>
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#34D399;font-weight:700;">WORKPULSE · {esc(scope_ko)} 업무 돌아보기</div>
+              <div style="font-size:22px;font-weight:700;margin-top:6px;line-height:1.3;">{esc(date_label)} 나의 하루 업무 정리</div>
+              <div style="font-size:13px;color:#CBD5E1;margin-top:6px;">{esc(who)}</div>
             </td>
           </tr>
-          <!-- Body -->
           <tr>
             <td style="padding:24px 28px;">
-              <!-- Executive Summary -->
               <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-left:4px solid #1D4ED8;border-radius:10px;padding:16px 18px;">
                 <div style="font-size:15px;font-weight:700;color:#0F172A;line-height:1.5;">{esc(analysis['summary_headline'])}</div>
                 <ul style="margin:10px 0 0 18px;padding:0;">{bullets_html}</ul>
               </div>
 
-              <!-- KPI Row -->
+              {ref_section}
+
+              <!-- Self-Check 4 KPIs -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;">
                 <tr>
-                  <td width="33%" style="padding:12px;background:#EFF6FF;border-radius:10px;text-align:center;">
-                    <div style="font-size:11px;color:#1E40AF;font-weight:600;">순수 PC 작업</div>
-                    <div style="font-size:18px;font-weight:800;color:#1D4ED8;margin-top:4px;">{esc(analysis['total_active_text'])}</div>
+                  <td width="24%" style="padding:11px 8px;background:#EFF6FF;border-radius:10px;text-align:center;">
+                    <div style="font-size:11px;color:#1E40AF;font-weight:600;">목표 달성률</div>
+                    <div style="font-size:17px;font-weight:800;color:#1D4ED8;margin-top:4px;">{gc.get('goal_progress_pct', 0)}%</div>
+                    <div style="font-size:10px;color:#475569;margin-top:2px;">총 {esc(gc.get('total_work_with_offline_text','-'))}</div>
                   </td>
-                  <td width="2%"></td>
-                  <td width="32%" style="padding:12px;background:#F8FAFC;border-radius:10px;text-align:center;border:1px solid #E2E8F0;">
-                    <div style="font-size:11px;color:#475569;font-weight:600;">활동 시간대</div>
-                    <div style="font-size:16px;font-weight:700;color:#0F172A;margin-top:4px;">{esc(analysis['first_active'])} ~ {esc(analysis['last_active'])}</div>
+                  <td width="1.3%"></td>
+                  <td width="24%" style="padding:11px 8px;background:#ECFDF5;border-radius:10px;text-align:center;">
+                    <div style="font-size:11px;color:#065F46;font-weight:600;">몰입 리듬</div>
+                    <div style="font-size:16px;font-weight:800;color:#059669;margin-top:4px;">{esc(rhythm.get('rhythm_grade','-'))}</div>
+                    <div style="font-size:10px;color:#475569;margin-top:2px;">깊은집중 {esc(rhythm.get('deep_work_text','0분'))}</div>
                   </td>
-                  <td width="2%"></td>
-                  <td width="31%" style="padding:12px;background:#ECFDF5;border-radius:10px;text-align:center;">
-                    <div style="font-size:11px;color:#065F46;font-weight:600;">집중 비중</div>
-                    <div style="font-size:18px;font-weight:800;color:#059669;margin-top:4px;">{analysis['focus_ratio']}%</div>
+                  <td width="1.3%"></td>
+                  <td width="24%" style="padding:11px 8px;background:#F8FAFC;border-radius:10px;text-align:center;border:1px solid #E2E8F0;">
+                    <div style="font-size:11px;color:#475569;font-weight:600;">골든타임</div>
+                    <div style="font-size:14px;font-weight:800;color:#0F172A;margin-top:5px;">{esc(rhythm.get('golden_hour_text','-'))}</div>
+                    <div style="font-size:10px;color:#64748B;margin-top:2px;">전환 {rhythm.get('switches_per_hour',0)}회/h</div>
+                  </td>
+                  <td width="1.3%"></td>
+                  <td width="24%" style="padding:11px 8px;background:#F8FAFC;border-radius:10px;text-align:center;border:1px solid #E2E8F0;">
+                    <div style="font-size:11px;color:#475569;font-weight:600;">적극 편집 비중</div>
+                    <div style="font-size:17px;font-weight:800;color:#0F172A;margin-top:4px;">{esc(eng_text)}</div>
+                    <div style="font-size:10px;color:#64748B;margin-top:2px;">핵심업무 {gc.get('core_ratio_pct',0)}%</div>
                   </td>
                 </tr>
               </table>
 
-              <!-- Hourly Bar -->
-              <div style="margin-top:24px;">
-                <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">시간대별 작업 흐름</div>
+              {tips_html}
+
+              <div style="margin-top:22px;">
+                <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">시간대별 나의 집중 흐름</div>
                 <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:14px 10px;overflow-x:auto;">
                   <table width="100%" cellpadding="0" cellspacing="0" border="0">
                     <tr>{hour_cells}</tr>
@@ -275,36 +394,18 @@ def build_report_email(
                 </div>
               </div>
 
-              <!-- Categories -->
-              <div style="margin-top:24px;">
-                <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:6px;">업무 유형별 분포</div>
+              <div style="margin-top:22px;">
+                <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:6px;">업무 유형별 에너지 분배</div>
                 <table width="100%" cellpadding="0" cellspacing="0" border="0">{cat_rows}</table>
-              </div>
-
-              <!-- Programs -->
-              <div style="margin-top:24px;">
-                <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">주로 사용한 프로그램</div>
-                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid #E2E8F0;border-radius:10px;">
-                  <thead>
-                    <tr style="background:#F8FAFC;">
-                      <th align="left" style="padding:8px 10px;font-size:12px;color:#475569;border-bottom:1px solid #E2E8F0;">프로그램</th>
-                      <th align="left" style="padding:8px 10px;font-size:12px;color:#475569;border-bottom:1px solid #E2E8F0;">업무 분류</th>
-                      <th align="right" style="padding:8px 10px;font-size:12px;color:#475569;border-bottom:1px solid #E2E8F0;">사용 시간</th>
-                      <th align="right" style="padding:8px 10px;font-size:12px;color:#475569;border-bottom:1px solid #E2E8F0;">비중</th>
-                    </tr>
-                  </thead>
-                  <tbody>{app_rows or '<tr><td colspan="4" style="padding:12px;text-align:center;color:#64748B;font-size:13px;">기록 없음</td></tr>'}</tbody>
-                </table>
               </div>
 
               {work_section}
             </td>
           </tr>
-          <!-- Footer -->
           <tr>
             <td style="padding:16px 28px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:11px;color:#64748B;line-height:1.6;">
-              이 메일은 PC에 설치된 <strong>워크펄스(WorkPulse)</strong>가 로컬 기록을 분석해 자동 발송했습니다.<br>
-              모든 분석은 외부 AI 서버 전송 없이 로컬 PC에서 수행되었습니다.
+              이 메일은 스스로 업무를 돌아보기 위해 내 PC의 <strong>워크펄스(WorkPulse)</strong>가 로컬에서 정리해 보냈습니다.<br>
+              외부 AI 전송이나 키보드 타이핑 원문 수집 없이 안전하게 동작합니다.
             </td>
           </tr>
         </table>
@@ -338,14 +439,14 @@ def send_smtp_email(
     if not smtp_host:
         raise ValueError("SMTP 서버 주소가 입력되지 않았습니다.")
     if not recipients:
-        raise ValueError("보고서를 받을 이메일 주소를 입력해 주세요.")
+        raise ValueError("회고 메일을 받을 내 이메일 주소를 입력해 주세요.")
     sender_email = (from_email or username).strip()
     if not sender_email:
         raise ValueError("보내는 사람 이메일(또는 SMTP 계정)을 입력해 주세요.")
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = str(Header(subject, "utf-8"))
-    msg["From"] = formataddr((str(Header(from_name or "워크펄스", "utf-8")), sender_email))
+    msg["From"] = formataddr((str(Header(from_name or "워크펄스 하루 회고", "utf-8")), sender_email))
     msg["To"] = ", ".join(recipients)
     msg.attach(MIMEText(plain_text, "plain", "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
@@ -386,14 +487,20 @@ def send_work_report(
     cfg = SETTINGS.get()
     mail_cfg = cfg.get("mail") or {}
     recipients = _parse_recipients(mail_cfg.get("to_emails", ""))
-    start_d, end_d = resolve_report_range(scope, target_date)
-    date_range = start_d if start_d == end_d else f"{start_d} ~ {end_d}"
+    analysis, reflection, _ = build_context_analysis(scope=scope, target_date=target_date, cfg=cfg)
+    date_range = (
+        analysis["start_date"]
+        if analysis["start_date"] == analysis["end_date"]
+        else f"{analysis['start_date']} ~ {analysis['end_date']}"
+    )
+    subject, plain_text, html_body = build_report_email(analysis, cfg, scope=scope, reflection=reflection)
 
-    sessions = STORE.get_sessions(start_d, end_d, include_idle=True)
-    analysis = analyze_sessions(sessions, start_d, end_d)
-    subject, plain_text, html_body = build_report_email(analysis, cfg, scope=scope)
-
-    if skip_if_empty and analysis["total_active_sec"] <= 0:
+    has_any_work = (
+        analysis["total_active_sec"] > 0
+        or (analysis.get("goal_check", {}).get("offline_total_min", 0) > 0)
+        or bool(reflection.get("done_well"))
+    )
+    if skip_if_empty and not has_any_work:
         STORE.add_mail_log(
             slot_key=slot_key,
             scope=scope,
@@ -401,7 +508,7 @@ def send_work_report(
             recipients=", ".join(recipients),
             subject=subject,
             status="skipped",
-            error_message="기록된 활동이 없어 예약 발송을 건너뛰었습니다.",
+            error_message="기록된 활동과 회고가 없어 예약 발송을 건너뛰었습니다.",
         )
         return {"ok": True, "status": "skipped", "message": "기록된 활동이 없어 건너뛰었습니다."}
 
@@ -413,7 +520,7 @@ def send_work_report(
             security=str(mail_cfg.get("security") or "starttls"),
             username=str(mail_cfg.get("username") or "").strip(),
             password=password,
-            from_name=str(mail_cfg.get("from_name") or "워크펄스 업무 리포트").strip(),
+            from_name=str(mail_cfg.get("from_name") or "워크펄스 하루 회고").strip(),
             from_email=str(mail_cfg.get("from_email") or "").strip(),
             recipients=recipients,
             subject=subject,
@@ -454,16 +561,16 @@ def send_test_email() -> Dict[str, Any]:
     recipients = _parse_recipients(mail_cfg.get("to_emails", ""))
     password = SETTINGS.get_smtp_password()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    subject = "[워크펄스] 메일 발송 연동 테스트 성공"
+    subject = "[워크펄스] 내 메일 회고 발송 연동 테스트 성공"
     plain_text = f"워크펄스 SMTP 메일 설정이 정상적으로 연동되었습니다.\n발송 시각: {now_str}"
     html_body = f"""<!DOCTYPE html>
 <html lang="ko"><body style="font-family:'Pretendard','Malgun Gothic',sans-serif;background:#F1F5F9;padding:24px;">
   <div style="max-width:520px;margin:0 auto;background:#FFFFFF;border-radius:14px;padding:24px;border:1px solid #E2E8F0;">
-    <div style="font-size:12px;color:#1D4ED8;font-weight:700;letter-spacing:0.06em;">WORKPULSE MAIL TEST</div>
-    <h2 style="margin:8px 0 12px;color:#0F172A;font-size:20px;">메일 보고서 발송 준비가 완료되었습니다</h2>
+    <div style="font-size:12px;color:#059669;font-weight:700;letter-spacing:0.06em;">WORKPULSE SELF-CHECK MAIL TEST</div>
+    <h2 style="margin:8px 0 12px;color:#0F172A;font-size:20px;">하루 업무 돌아보기 메일 준비 완료</h2>
     <p style="color:#334155;font-size:14px;line-height:1.6;">
       설정하신 SMTP 서버를 통해 이 테스트 메일이 정상적으로 도착했습니다.<br>
-      예약된 요일과 시각이 되면 PC 업무 분석 보고서가 자동으로 이 메일 주소로 발송됩니다.
+      예약된 요일과 시각이 되면 나의 업무 리듬 분석과 셀프 회고가 이 메일함으로 차분히 도착합니다.
     </p>
     <div style="margin-top:16px;padding:12px 14px;background:#F8FAFC;border-radius:8px;font-size:12px;color:#64748B;">
       발송 시각: {now_str}
@@ -477,7 +584,7 @@ def send_test_email() -> Dict[str, Any]:
         security=str(mail_cfg.get("security") or "starttls"),
         username=str(mail_cfg.get("username") or "").strip(),
         password=password,
-        from_name=str(mail_cfg.get("from_name") or "워크펄스 업무 리포트").strip(),
+        from_name=str(mail_cfg.get("from_name") or "워크펄스 하루 회고").strip(),
         from_email=str(mail_cfg.get("from_email") or "").strip(),
         recipients=recipients,
         subject=subject,

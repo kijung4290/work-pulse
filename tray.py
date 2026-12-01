@@ -87,12 +87,12 @@ class TrayController:
                 self._on_quit()
 
         menu = pystray.Menu(
-            pystray.MenuItem("대시보드 열기", open_action, default=True),
+            pystray.MenuItem("오늘 돌아보기 열기", open_action, default=True),
             pystray.MenuItem(
-                lambda item: "기록 재개하기" if TRACKER.is_paused() else "기록 일시정지",
+                lambda item: "기록 다시 시작" if TRACKER.is_paused() else "기록 잠시 멈추기",
                 toggle_pause,
             ),
-            pystray.MenuItem("지금 일간 보고서 메일 보내기", send_now_action),
+            pystray.MenuItem("지금 내 메일로 하루 회고 받기", send_now_action),
             pystray.MenuItem("업데이트 확인", check_update_action),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("워크펄스 완전 종료", quit_action),
