@@ -1,0 +1,123 @@
+"""
+워크펄스(WorkPulse) · Windows 시스템 트레이 아이콘 관리 모듈
+- 창을 닫아도 트레이에서 백그라운드 기록과 메일 스케줄러가 계속 동작
+- 트레이 우클릭 메뉴: 대시보드 열기 / 기록 일시정지·재개 / 지금 보고서 보내기 / 업데이트 확인 / 완전 종료
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Callable, Optional
+
+from PIL import Image, ImageDraw
+
+from mailer import send_work_report
+from tracker import TRACKER
+from updates import UPDATER, VERSION
+
+
+def create_tray_icon_image(paused: bool = False) -> Image.Image:
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    bg = (100, 116, 139, 255) if paused else (29, 78, 216, 255)
+    accent = (226, 232, 240, 255) if paused else (52, 211, 153, 255)
+
+    # 둥근 사각형 배경
+    draw.rounded_rectangle([4, 4, 60, 60], radius=16, fill=bg)
+    # 펄스(활동 파형) 라인
+    pts = [(13, 35), (22, 35), (27, 20), (35, 45), (42, 27), (51, 27)]
+    draw.line(pts, fill=(255, 255, 255, 255), width=5, joint="curve")
+    # 우상단 상태 도트
+    draw.ellipse([44, 10, 54, 20], fill=accent)
+    return img
+
+
+class TrayController:
+    def __init__(self, on_open_dashboard: Callable[[], None], on_quit: Callable[[], None]) -> None:
+        self._on_open_dashboard = on_open_dashboard
+        self._on_quit = on_quit
+        self._icon = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> bool:
+        try:
+            import pystray
+        except Exception:
+            return False
+
+        def open_action(icon, item):
+            self._on_open_dashboard()
+
+        def toggle_pause(icon, item):
+            new_paused = not TRACKER.is_paused()
+            TRACKER.set_paused(new_paused)
+            icon.icon = create_tray_icon_image(paused=new_paused)
+            icon.title = f"워크펄스 v{VERSION} ({'일시정지됨' if new_paused else '업무 기록 중'})"
+            icon.update_menu()
+
+        def send_now_action(icon, item):
+            def worker():
+                try:
+                    res = send_work_report(scope="daily")
+                    icon.notify(f"일간 업무 보고서를 발송했습니다 ({res.get('date_range', '')}).", "워크펄스")
+                except Exception as exc:
+                    icon.notify(f"메일 발송 실패: {exc}", "워크펄스")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def check_update_action(icon, item):
+            def worker():
+                st = UPDATER.check_now(silent=False)
+                if st.get("update_available"):
+                    icon.notify(
+                        f"새 버전 v{st['latest_version']}이 있습니다. 대시보드에서 업데이트하세요.",
+                        "워크펄스 업데이트",
+                    )
+                else:
+                    icon.notify(st.get("status_text") or "최신 버전입니다.", "워크펄스")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def quit_action(icon, item):
+            try:
+                icon.stop()
+            finally:
+                self._on_quit()
+
+        menu = pystray.Menu(
+            pystray.MenuItem("대시보드 열기", open_action, default=True),
+            pystray.MenuItem(
+                lambda item: "기록 재개하기" if TRACKER.is_paused() else "기록 일시정지",
+                toggle_pause,
+            ),
+            pystray.MenuItem("지금 일간 보고서 메일 보내기", send_now_action),
+            pystray.MenuItem("업데이트 확인", check_update_action),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("워크펄스 완전 종료", quit_action),
+        )
+
+        self._icon = pystray.Icon(
+            "WorkPulse",
+            create_tray_icon_image(paused=TRACKER.is_paused()),
+            f"워크펄스 v{VERSION} (업무 기록 중)",
+            menu,
+        )
+
+        def run_tray():
+            try:
+                self._icon.run()
+            except Exception:
+                pass
+
+        self._thread = threading.Thread(target=run_tray, daemon=True, name="workpulse-tray")
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        if self._icon is not None:
+            try:
+                self._icon.stop()
+            except Exception:
+                pass
