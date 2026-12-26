@@ -452,6 +452,7 @@
       renderLastWork(data.last_work, data.last_work_dismissed);
       renderMorningBrief(data.morning_brief);
       renderOverview(data.analysis);
+      renderFocusHistory(data.focus_sessions, data.focus_summary);
       if (!(preserveDraft && state.reflectionDirty && state.reflectionDate === state.date)) {
         renderReflection(data.reflection, data.carryover);
       }
@@ -519,9 +520,11 @@
       : '<li class="muted">활동이 쌓이면 나만의 업무 리듬 팁을 보여드려요.</li>';
 
     renderHourlyRibbon(a.hourly, a.categories);
+    renderInterruptionDrivers(a.interruption_drivers, rh.interruption_count || 0);
     renderCategoryBars(a.categories);
     renderTagBars(a.tags);
     renderProgramBars(a.programs);
+    renderWebServices(a.web_services, a.web_total_text, a.web_total_sec || 0, a.total_active_sec || 0);
     renderTopWorkTable(a.top_work_items);
     renderFocusBlocks(a.focus_blocks);
   }
@@ -1041,6 +1044,137 @@
         <div class="focus-item-title" title="${esc(b.main_item)}">${esc(b.main_item)}</div>
       </div>
     `).join("");
+  }
+
+  function renderInterruptionDrivers(drivers, totalCount) {
+    const list = $("#interruptionDriversList");
+    const wrap = $("#interruptionDriversWrap");
+    if (!list || !wrap) return;
+    if (!drivers || !drivers.length) {
+      list.innerHTML = '<div class="empty-state">핵심 업무 흐름을 끊은 주요 전환 요인이 아직 없어요.</div>';
+      return;
+    }
+    list.innerHTML = drivers.map((d, idx) => {
+      const bounceBadge = d.bounce_count > 0
+        ? `<span class="bounce-pill" title="잠깐 확인 후 핵심 업무로 바로 복귀한 횟수">복귀 ${d.bounce_count}회</span>`
+        : "";
+      return `
+        <div class="interruption-item" style="border-left-color:${esc(d.color || "#F59E0B")}">
+          <div class="interruption-left">
+            <span class="interruption-rank mono">${idx + 1}</span>
+            <span class="interruption-name" title="${esc(d.label)}">${esc(d.label)}</span>
+            <span class="cat-chip">${esc(d.category)}</span>
+          </div>
+          <div class="interruption-meta mono">
+            <strong>${d.count}회</strong>
+            <span>평균 ${esc(d.avg_stay_text)}</span>
+            ${bounceBadge}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderWebServices(services, webTotalText, webTotalSec, totalActiveSec) {
+    const summaryEl = $("#webServiceSummary");
+    const wrap = $("#webServiceList");
+    if (!wrap) return;
+    if (!services || !services.length) {
+      if (summaryEl) summaryEl.textContent = "브라우저 활동이 기록되면 웹 서비스별 사용 비중이 자동 집계됩니다.";
+      wrap.innerHTML = '<div class="empty-state">아직 기록된 브라우저 웹 서비스 내역이 없습니다.</div>';
+      return;
+    }
+    const sharePct = totalActiveSec > 0 ? Math.round((webTotalSec / totalActiveSec) * 1000) / 10 : 0;
+    if (summaryEl) {
+      summaryEl.textContent = `브라우저 총 ${webTotalText || "0분"} (전체 PC 활동의 ${sharePct}%) · 상위 ${services.length}개 웹 서비스`;
+    }
+    wrap.innerHTML = services.map((s) => {
+      const topTxt = (s.top_items || []).map((i) => i.title).join(", ");
+      return `
+        <div class="bar-row">
+          <div class="bar-row-top">
+            <span class="bar-name">
+              <span class="legend-swatch" style="background:${esc(s.color)}"></span>
+              ${esc(s.service)} <span class="cat-chip">${esc(s.category)}</span>
+            </span>
+            <span class="bar-val mono">${esc(s.duration_text)} <span>(웹 ${s.percent_of_web}%)</span></span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${Math.max(3, s.percent_of_web)}%;background:${esc(s.color)}"></div>
+          </div>
+          ${topTxt ? `<div class="bar-sub">${esc(topTxt)}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+  }
+
+  function fmtFocusDuration(sec) {
+    const s = Math.max(0, Number(sec || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m >= 60) {
+      const h = Math.floor(m / 60);
+      const rm = m % 60;
+      return rm > 0 ? `${h}시간 ${rm}분` : `${h}시간`;
+    }
+    if (m > 0) return rem > 0 ? `${m}분 ${rem}초` : `${m}분`;
+    return `${s}초`;
+  }
+
+  function renderFocusHistory(sessions, summary) {
+    const sum = summary || {
+      total_count: (sessions || []).length,
+      completed_count: 0,
+      completion_rate_pct: 0,
+      total_actual_text: "0분",
+      total_distractions: 0,
+    };
+    $("#focusStatCount").textContent = `${sum.total_count}회`;
+    $("#focusStatRate").textContent = `${sum.completion_rate_pct}%`;
+    $("#focusStatTotal").textContent = sum.total_actual_text || "0분";
+    $("#focusStatDistract").textContent = `${sum.total_distractions}회`;
+
+    const wrap = $("#focusHistoryList");
+    if (!sessions || !sessions.length) {
+      wrap.innerHTML = '<div class="empty-state">아직 기록된 집중 세션이 없습니다. 상단이나 오른쪽 버튼으로 25분·50분 딥워크를 시작해 보세요.</div>';
+      return;
+    }
+    wrap.innerHTML = sessions.slice(0, 15).map((f) => {
+      const isDone = Number(f.completed || 0) === 1;
+      const badge = isDone
+        ? '<span class="focus-badge done">완주</span>'
+        : '<span class="focus-badge stopped">중도 종료</span>';
+      const stTime = String(f.started_at || "").slice(11, 16) || "-";
+      const edTime = String(f.ended_at || "").slice(11, 16) || "-";
+      const datePrefix = state.scope === "weekly" && f.date_str ? `${f.date_str.slice(5)} ` : "";
+      const distTxt = Number(f.distractions || 0) > 0 ? `방해 ${f.distractions}회` : "방해 없음";
+      return `
+        <div class="focus-hist-item">
+          <div class="focus-hist-main">
+            ${badge}
+            <span class="focus-hist-label">${esc(f.label || "집중 세션")}</span>
+            <span class="focus-hist-time mono">${esc(datePrefix)}${esc(stTime)} ~ ${esc(edTime)}</span>
+          </div>
+          <div class="focus-hist-right mono">
+            <span><strong>${esc(fmtFocusDuration(f.actual_sec))}</strong> / 목표 ${f.planned_min}분</span>
+            <span class="muted">${esc(distTxt)}</span>
+            <button type="button" class="btn-danger-ghost btn-sm btn-del-focus" data-focus-id="${f.id}">삭제</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    $$(".btn-del-focus").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/focus/${btn.dataset.focusId}`, { method: "DELETE" });
+          showToast("집중 세션 기록 1건을 삭제했습니다.");
+          await loadReport({ preserveDraft: true });
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
   }
 
   // --- Timeline & Batch Management ---
@@ -1654,6 +1788,7 @@
     btn.addEventListener("click", () => startFocus(Number(btn.dataset.focusMin) || 25));
   });
   $("#btnOpenFocusCustom").addEventListener("click", () => $("#focusModal").classList.remove("hidden"));
+  $("#btnStartFocusFromHistory").addEventListener("click", () => $("#focusModal").classList.remove("hidden"));
   $("#btnFocusModalCancel").addEventListener("click", () => $("#focusModal").classList.add("hidden"));
   $("#btnFocusModalStart").addEventListener("click", async () => {
     const mins = Math.max(5, Math.min(180, Number($("#focusMinutesInput").value) || 25));
@@ -1667,6 +1802,7 @@
       state.focus = res.focus;
       renderFocusWidget(res.focus);
       showToast("집중 세션을 마쳤습니다.");
+      await loadReport({ preserveDraft: true });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2317,6 +2453,26 @@
           switchView("overview");
           $("#reflectionCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
           setTimeout(() => $("#refDoneWell")?.focus(), 250);
+        },
+      },
+      {
+        title: "브라우저 웹 서비스 분석 보기",
+        sub: "웹 서비스별 사용 비중 탭 열기",
+        keys: "web browser 웹 서비스 브라우저 사이트",
+        run: () => {
+          switchView("overview");
+          const tab = $('[data-bktab="web"]');
+          if (tab) tab.click();
+          $("#bk-web")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        },
+      },
+      {
+        title: "집중 세션 기록 · 통계 보기",
+        sub: "딥워크 완주율과 세션 목록 확인",
+        keys: "focus history 집중 세션 통계 완주",
+        run: () => {
+          switchView("overview");
+          $("#focusHistoryCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
         },
       },
       {

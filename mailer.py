@@ -206,6 +206,12 @@ def build_report_email(
         for t in analysis["tags"]:
             lines.append(f"- #{t['tag']}: {t['duration_text']} ({t['percent']}%)")
 
+    if analysis.get("interruption_drivers"):
+        lines.append("")
+        lines.append("[핵심 업무 중 주요 전환 요인 Top 3]")
+        for d in analysis["interruption_drivers"]:
+            lines.append(f"- {d['label']} ({d['category']}): {d['count']}회 · 평균 {d['avg_stay_text']} (총 {d['total_text']})")
+
     if include_details and analysis["top_work_items"]:
         lines.append("")
         lines.append("[시간을 가장 많이 쏟은 작업]")
@@ -420,6 +426,16 @@ def build_report_email(
               </table>
 
               {tips_html}
+
+              {"".join([
+                  '<div style="margin-top:14px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:12px 16px;">',
+                  '<div style="font-size:12.5px;font-weight:800;color:#92400E;margin-bottom:6px;">핵심 업무 중 주요 전환 요인 Top 3</div>',
+                  "".join(
+                      f'<div style="font-size:12.5px;color:#451A03;margin:3px 0;">• <strong>{esc(d["label"])}</strong> <span style="color:#92400E;">({esc(d["category"])})</span> — {d["count"]}회 · 평균 {esc(d["avg_stay_text"])}</div>'
+                      for d in (analysis.get("interruption_drivers") or [])
+                  ),
+                  '</div>'
+              ]) if analysis.get("interruption_drivers") else ""}
 
               <div style="margin-top:22px;">
                 <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:10px;">시간대별 나의 집중 흐름</div>

@@ -863,6 +863,11 @@ class ActivityStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def delete_focus_session(self, session_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM focus_sessions WHERE id = ?", (int(session_id),))
+            return cur.rowcount > 0
+
     # --- 월간 조회용 데이터 번들 ---
 
     def get_month_bundle(self, year: int, month: int) -> Tuple[str, str, List[Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:

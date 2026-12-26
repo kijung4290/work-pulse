@@ -806,4 +806,112 @@ def test_v14_wave1_weekly_comparison_and_today_tasks_carryover():
     assert "예산 집행 검수 완료" in r_mail.json()["html_body"]
 
 
+def test_v14_wave2_interruption_drivers_web_services_and_focus_history():
+    from analyzer import extract_web_service
 
+    client = TestClient(app)
+
+    # 1) extract_web_service 단위 검증 (브라우저 서비스 추출 · 민감문서 보호 · 비브라우저 제외)
+    assert extract_web_service("Hwp.exe", "사업계획서.hwpx") is None
+    assert extract_web_service("chrome.exe", "받은편지함 (3) - Gmail - Google Chrome") == "Gmail"
+    assert extract_web_service("msedge.exe", "희망이음 사회보장정보시스템 - Microsoft Edge") == "희망이음"
+    assert extract_web_service("chrome.exe", "[민감 문서 보호됨]") == "보호된 웹 페이지"
+    assert extract_web_service("chrome.exe", "새 탭 - Google Chrome") == "새 탭 · 기타"
+    assert extract_web_service("whale.exe", "2026 복지 정책 안내 - 서울시복지재단 - Naver Whale") == "서울시복지재단"
+
+    # 2) 컨텍스트 스위칭 방해 요인 Top 3 + 브라우저 웹 서비스 집계
+    day = "2026-11-20"
+    STORE.clear_date(day)
+    base_ts = datetime(2026, 11, 20, 9, 0, 0).timestamp()
+
+    seq = [
+        # (offset_sec, dur, app, disp, title, item, cat)
+        (0, 900, "Hwp.exe", "한컴오피스 한글", "2026_사업계획서.hwpx", "2026_사업계획서.hwpx", "문서·기안 작성"),
+        (900, 120, "KakaoTalk.exe", "카카오톡", "카카오톡", "카카오톡", "소통·메일·협업"),
+        (1020, 900, "Hwp.exe", "한컴오피스 한글", "2026_사업계획서.hwpx", "2026_사업계획서.hwpx", "문서·기안 작성"),
+        (1920, 180, "KakaoTalk.exe", "카카오톡", "카카오톡", "카카오톡", "소통·메일·협업"),
+        (2100, 600, "chrome.exe", "Chrome", "희망이음 급여정산 - Google Chrome", "희망이음 급여정산", "행정·업무 시스템"),
+        (2700, 240, "chrome.exe", "Chrome", "받은편지함 - Gmail - Google Chrome", "받은편지함 - Gmail", "소통·메일·협업"),
+        (2940, 600, "code.exe", "VS Code", "workpulse.py - VS Code", "workpulse.py", "개발·자동화"),
+        (3540, 300, "chrome.exe", "Chrome", "로파이 음악 - YouTube - Google Chrome", "로파이 음악 - YouTube", "자료 조사·웹"),
+        (3840, 600, "chrome.exe", "Chrome", "kijung4290/work-pulse - GitHub - Google Chrome", "kijung4290/work-pulse - GitHub", "개발·자동화"),
+    ]
+    for off, dur, app_n, disp, title, item, cat in seq:
+        STORE.record_sample(
+            ts=base_ts + off,
+            duration_sec=dur,
+            app_name=app_n,
+            app_display=disp,
+            window_title=title,
+            work_item=item,
+            category=cat,
+        )
+
+    r_rep = client.get(f"/api/report?date={day}&scope=daily")
+    assert r_rep.status_code == 200
+    analysis = r_rep.json()["analysis"]
+
+    drivers = analysis["interruption_drivers"]
+    assert len(drivers) == 3
+    assert drivers[0]["label"] == "카카오톡"
+    assert drivers[0]["count"] == 2
+    assert drivers[0]["bounce_count"] == 2
+    assert drivers[0]["avg_stay_sec"] == 150
+    driver_labels = {d["label"] for d in drivers}
+    assert {"카카오톡", "Gmail", "YouTube"} == driver_labels
+    assert analysis["rhythm"]["interruption_count"] == 4
+    assert any("카카오톡" in tip for tip in analysis["coaching_tips"])
+
+    # 브라우저 웹 서비스 집계 검증
+    web_svcs = analysis["web_services"]
+    svc_names = [w["service"] for w in web_svcs]
+    assert set(svc_names) == {"희망이음", "GitHub", "YouTube", "Gmail"}
+    assert analysis["web_total_sec"] == 600 + 240 + 300 + 600
+
+    # 메일 미리보기에 방해 요인 Top 3 포함 확인
+    r_mail = client.get(f"/api/report/email-preview?date={day}&scope=daily")
+    assert r_mail.status_code == 200
+    assert "핵심 업무 중 주요 전환 요인 Top 3" in r_mail.json()["plain_text"]
+    assert "카카오톡" in r_mail.json()["html_body"]
+
+    # 3) 집중 세션 통계 및 개별 삭제 API 검증
+    f1 = STORE.add_focus_session(
+        date_str=day,
+        label="사업계획서 초안 집중",
+        planned_min=25,
+        actual_sec=1500,
+        distractions=1,
+        completed=True,
+        started_at=f"{day} 09:00:00",
+        ended_at=f"{day} 09:25:00",
+    )
+    f2 = STORE.add_focus_session(
+        date_str=day,
+        label="예산표 검토",
+        planned_min=50,
+        actual_sec=900,
+        distractions=3,
+        completed=False,
+        started_at=f"{day} 10:00:00",
+        ended_at=f"{day} 10:15:00",
+    )
+
+    r_rep2 = client.get(f"/api/report?date={day}&scope=daily")
+    assert r_rep2.status_code == 200
+    fsum = r_rep2.json()["focus_summary"]
+    assert fsum["total_count"] == 2
+    assert fsum["completed_count"] == 1
+    assert fsum["completion_rate_pct"] == 50.0
+    assert fsum["total_actual_sec"] == 2400
+    assert fsum["total_distractions"] == 4
+
+    r_del = client.delete(f"/api/focus/{f2['id']}")
+    assert r_del.status_code == 200 and r_del.json()["ok"] is True
+
+    r_rep3 = client.get(f"/api/report?date={day}&scope=daily")
+    fsum2 = r_rep3.json()["focus_summary"]
+    assert fsum2["total_count"] == 1
+    assert fsum2["completed_count"] == 1
+    assert fsum2["completion_rate_pct"] == 100.0
+    assert len(r_rep3.json()["focus_sessions"]) == 1
+    assert r_rep3.json()["focus_sessions"][0]["id"] == f1["id"]

@@ -224,6 +224,82 @@ def clean_work_item(app_name: str, window_title: str) -> str:
     return cleaned
 
 
+WEB_SERVICE_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
+    ("희망이음", ("희망이음", "사회보장정보", "사회복지시설정보")),
+    ("행복e음", ("행복e음",)),
+    ("정부24", ("정부24", "gov.kr")),
+    ("복지로", ("복지로", "bokjiro")),
+    ("홈택스", ("홈택스", "hometax")),
+    ("나라장터", ("나라장터", "g2b")),
+    ("보탬e", ("보탬e",)),
+    ("e나라도움", ("e나라도움",)),
+    ("4대보험", ("4대보험", "4insure")),
+    ("VMS · 1365", ("vms", "1365")),
+    ("Gmail", ("gmail", "받은편지함", "편지쓰기")),
+    ("Google Sheets", ("google sheets", "google 스프레드시트")),
+    ("Google Docs", ("google docs", "google 문서")),
+    ("Google Slides", ("google slides", "google 프레젠테이션")),
+    ("Google Drive", ("google drive", "google 드라이브")),
+    ("Google Calendar", ("google calendar", "google 캘린더")),
+    ("Google Meet", ("google meet",)),
+    ("Outlook · M365", ("outlook", "office.com", "sharepoint", "onedrive")),
+    ("Notion", ("notion",)),
+    ("Slack", ("slack",)),
+    ("잔디(JANDI)", ("잔디", "jandi")),
+    ("Microsoft Teams", ("microsoft teams", "teams")),
+    ("Zoom", ("zoom",)),
+    ("네이버 메일", ("네이버 메일", "naver mail")),
+    ("네이버 웍스", ("네이버웍스", "naver works")),
+    ("네이버 블로그", ("네이버 블로그", "naver blog")),
+    ("다음 메일", ("다음 메일", "한메일")),
+    ("Canva", ("canva",)),
+    ("미리캔버스", ("미리캔버스", "miricanvas")),
+    ("Figma", ("figma",)),
+    ("망고보드", ("망고보드",)),
+    ("티스토리", ("티스토리", "tistory")),
+    ("GitHub", ("github",)),
+    ("ChatGPT", ("chatgpt", "openai")),
+    ("Claude", ("claude",)),
+    ("Gemini", ("gemini",)),
+    ("Perplexity", ("perplexity",)),
+    ("Stack Overflow", ("stack overflow",)),
+    ("YouTube", ("youtube", "유튜브")),
+    ("로컬 웹앱", ("localhost", "127.0.0.1")),
+    ("Google 검색", ("google 검색", "google search")),
+    ("네이버", ("naver", "네이버")),
+]
+
+
+def extract_web_service(app_name: str, window_title: str) -> Optional[str]:
+    """브라우저 창 제목에서 웹 서비스 이름을 깔끔하게 추출한다 (비브라우저 앱은 None)."""
+    app_low = (app_name or "").strip().lower()
+    if app_low not in BROWSER_APPS:
+        return None
+    raw = (window_title or "").strip()
+    if not raw:
+        return "새 탭 · 기타"
+    if "[민감" in raw or "보호됨" in raw:
+        return "보호된 웹 페이지"
+
+    # 브라우저 접미사("- Google Chrome", "- Naver Whale" 등)를 먼저 제거해 오탐 방지
+    cleaned = clean_work_item(app_name, raw)
+    cleaned_low = cleaned.lower()
+    if cleaned_low in {"새 탭", "new tab", "chrome", "microsoft edge", "edge", "네이버 웨일", "firefox", "brave", "arc"}:
+        return "새 탭 · 기타"
+
+    for svc_name, keywords in WEB_SERVICE_PATTERNS:
+        if any(kw in cleaned_low for kw in keywords):
+            return svc_name
+
+    # "페이지 제목 - 사이트명" 또는 "페이지 제목 | 사이트명" 패턴에서 짧은 서비스명 추출
+    parts = re.split(r"\s+[-–—|·]\s+", cleaned)
+    if len(parts) >= 2:
+        tail = parts[-1].strip()
+        if 2 <= len(tail) <= 24 and not re.search(r"\.(?:hwp|hwpx|docx?|xlsx?|pptx?|pdf)$", tail, re.IGNORECASE):
+            return tail
+    return "기타 웹 페이지"
+
+
 def classify_activity(
     app_name: str,
     window_title: str,
@@ -391,6 +467,9 @@ def analyze_sessions(
     tag_sec: Dict[str, int] = defaultdict(int)
     tag_items: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     tag_colors: Dict[str, str] = {}
+    web_sec: Dict[str, int] = defaultdict(int)
+    web_cat_sec: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    web_items: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
     hourly_cat: Dict[int, Dict[str, int]] = {h: defaultdict(int) for h in range(24)}
     hourly_idle: Dict[int, int] = {h: 0 for h in range(24)}
@@ -444,6 +523,13 @@ def analyze_sessions(
             app_meta[app_key] = {"app_name": app_name, "category": cat}
 
         item_sec[(work_item, app_display, cat)] += dur
+
+        # 브라우저 웹 서비스별 분류 집계
+        web_svc = extract_web_service(app_name, s.get("window_title") or work_item)
+        if web_svc:
+            web_sec[web_svc] += dur
+            web_cat_sec[web_svc][cat] += dur
+            web_items[web_svc][work_item] += dur
 
         # 프로젝트 #태그 매칭 (동일 태그 중복 합산 방지)
         if tag_rules:
@@ -515,6 +601,28 @@ def analyze_sessions(
             "seconds": sec,
             "duration_text": format_duration_ko(sec),
             "percent": pct,
+        })
+
+    # 브라우저 웹 서비스 리스트 (Top 10)
+    web_total_sec = sum(web_sec.values())
+    web_services: List[Dict[str, Any]] = []
+    for svc_name, sec in sorted(web_sec.items(), key=lambda x: x[1], reverse=True)[:10]:
+        dom_cat = max(web_cat_sec[svc_name].items(), key=lambda x: x[1])[0] if web_cat_sec[svc_name] else "자료 조사·웹"
+        pct_web = round((sec / web_total_sec) * 100, 1) if web_total_sec > 0 else 0.0
+        pct_total = round((sec / total_active_sec) * 100, 1) if total_active_sec > 0 else 0.0
+        top_pages = sorted(web_items[svc_name].items(), key=lambda x: x[1], reverse=True)[:2]
+        web_services.append({
+            "service": svc_name,
+            "category": dom_cat,
+            "color": cat_color_map.get(dom_cat, "#4F46E5"),
+            "seconds": sec,
+            "duration_text": format_duration_ko(sec),
+            "percent_of_web": pct_web,
+            "percent": pct_total,
+            "top_items": [
+                {"title": t, "seconds": d, "duration_text": format_duration_ko(d)}
+                for t, d in top_pages
+            ],
         })
 
     # 주요 작업 문서/화면 Top 12
@@ -765,6 +873,68 @@ def analyze_sessions(
                     "summary_line": summary_line,
                 }
 
+    # 컨텍스트 스위칭 방해 요인 Top 3 분석 (핵심 업무 중 비핵심 앱/웹서비스로 5분 이내 전환)
+    driver_stats: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    total_interruptions = 0
+    for idx in range(1, len(active_sessions)):
+        prev_s = active_sessions[idx - 1]
+        cur_s = active_sessions[idx]
+        if prev_s.get("date_str") != cur_s.get("date_str"):
+            continue
+        gap = float(cur_s["start_ts"]) - float(prev_s["end_ts"])
+        if gap > 300.0:
+            continue
+        prev_cat = prev_s.get("category") or "파일 정리·기타"
+        cur_cat = cur_s.get("category") or "파일 정리·기타"
+        if prev_cat not in core_categories or cur_cat in core_categories:
+            continue
+
+        cur_app = cur_s.get("app_name") or ""
+        cur_disp = cur_s.get("app_display") or get_app_display(cur_app)
+        cur_svc = extract_web_service(cur_app, cur_s.get("window_title") or cur_s.get("work_item") or "")
+        if cur_svc and cur_svc not in {"기타 웹 페이지", "새 탭 · 기타", "보호된 웹 페이지"}:
+            drv_label = cur_svc
+        else:
+            drv_label = cur_disp
+
+        dkey = (drv_label, cur_cat)
+        entry = driver_stats.get(dkey)
+        if entry is None:
+            entry = {
+                "label": drv_label,
+                "app_display": cur_disp,
+                "category": cur_cat,
+                "color": cat_color_map.get(cur_cat, "#64748B"),
+                "count": 0,
+                "bounce_count": 0,
+                "total_sec": 0,
+            }
+            driver_stats[dkey] = entry
+
+        entry["count"] += 1
+        entry["total_sec"] += int(cur_s["duration_sec"])
+        total_interruptions += 1
+
+        if idx + 1 < len(active_sessions):
+            nxt_s = active_sessions[idx + 1]
+            if (
+                nxt_s.get("date_str") == cur_s.get("date_str")
+                and (float(nxt_s["start_ts"]) - float(cur_s["end_ts"])) <= 300.0
+                and (nxt_s.get("category") or "") in core_categories
+            ):
+                entry["bounce_count"] += 1
+
+    interruption_drivers: List[Dict[str, Any]] = []
+    for drv in sorted(driver_stats.values(), key=lambda x: (x["count"], x["total_sec"]), reverse=True)[:3]:
+        avg_stay = int(round(drv["total_sec"] / max(1, drv["count"])))
+        interruption_drivers.append({
+            **drv,
+            "avg_stay_sec": avg_stay,
+            "avg_stay_text": format_duration_ko(avg_stay),
+            "total_text": format_duration_ko(drv["total_sec"]),
+        })
+    rhythm["interruption_count"] = total_interruptions
+
     min_block_sec = 900 if total_active_sec >= 3600 else 180
     significant_blocks = []
     for b in sorted(focus_blocks, key=lambda x: x["seconds"], reverse=True):
@@ -798,6 +968,7 @@ def analyze_sessions(
         goal_check=goal_check,
         comparison=comparison,
         focus_blocks=significant_blocks,
+        interruption_drivers=interruption_drivers,
     )
 
     return {
@@ -822,9 +993,33 @@ def analyze_sessions(
         "categories": categories,
         "tags": tags,
         "programs": programs,
+        "web_services": web_services,
+        "web_total_sec": web_total_sec,
+        "web_total_text": format_duration_ko(web_total_sec) if web_total_sec else "0분",
+        "interruption_drivers": interruption_drivers,
         "top_work_items": top_work_items,
         "hourly": hourly,
         "focus_blocks": significant_blocks,
+    }
+
+
+def summarize_focus_sessions(focus_sessions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """집중 세션(딥워크/포모도로) 목록의 완료율·총 집중 시간·방해 통계를 집계."""
+    items = focus_sessions or []
+    total_count = len(items)
+    completed_count = sum(1 for x in items if int(x.get("completed") or 0) == 1)
+    total_actual_sec = sum(max(0, int(x.get("actual_sec") or 0)) for x in items)
+    total_distractions = sum(max(0, int(x.get("distractions") or 0)) for x in items)
+    completion_rate_pct = round((completed_count / total_count) * 100.0, 1) if total_count > 0 else 0.0
+    avg_distractions = round(total_distractions / total_count, 1) if total_count > 0 else 0.0
+    return {
+        "total_count": total_count,
+        "completed_count": completed_count,
+        "completion_rate_pct": completion_rate_pct,
+        "total_actual_sec": total_actual_sec,
+        "total_actual_text": format_duration_ko(total_actual_sec) if total_actual_sec else "0분",
+        "total_distractions": total_distractions,
+        "avg_distractions": avg_distractions,
     }
 
 
@@ -844,6 +1039,7 @@ def _build_self_check_narrative(
     goal_check: Dict[str, Any],
     comparison: Optional[Dict[str, Any]],
     focus_blocks: List[Dict[str, Any]],
+    interruption_drivers: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, List[str], List[str]]:
     period_label = "오늘" if start_date == end_date == datetime.now().strftime("%Y-%m-%d") else (
         f"{start_date}" if start_date == end_date else f"{start_date} ~ {end_date}"
@@ -917,7 +1113,12 @@ def _build_self_check_narrative(
             f"핵심 업무 비중이 목표보다 {gap}%p 낮았어요. 내일은 골든타임({rhythm['golden_hour_text']})에 핵심 문서부터 먼저 열어보는 건 어떨까요?"
         )
 
-    if rhythm["fragmented_hour_text"]:
+    top_drv = (interruption_drivers or [None])[0]
+    if top_drv and top_drv["count"] >= 2:
+        tips.append(
+            f"핵심 업무 중 「{top_drv['label']}」 쪽으로 {top_drv['count']}회(평균 {top_drv['avg_stay_text']}) 전환했어요. 집중할 때 알림을 잠시 줄이면 흐름이 덜 끊겨요."
+        )
+    elif rhythm["fragmented_hour_text"]:
         tips.append(
             f"{rhythm['fragmented_hour_text']} 구간에 창 전환이 {rhythm['fragmented_switches']}회로 가장 잦았어요. 메신저·메일을 한 번에 묶어 확인하면 피로가 줄어들어요."
         )

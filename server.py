@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from analyzer import analyze_month, build_worklog_draft, get_all_categories
+from analyzer import analyze_month, build_worklog_draft, get_all_categories, summarize_focus_sessions
 from autostart import is_autostart_enabled, set_autostart
 from config import SETTINGS, get_data_dir
 from focus import FOCUS
@@ -204,6 +204,7 @@ def api_report(
     last_work_dismissed = TRACKER.is_last_work_dismissed(target) if scope == "daily" else False
     carryover = STORE.get_pending_carryover_tasks(target) if scope == "daily" else None
     focus_sessions = STORE.list_focus_sessions(analysis["start_date"], analysis["end_date"])
+    focus_summary = summarize_focus_sessions(focus_sessions)
 
     return {
         "ok": True,
@@ -215,6 +216,7 @@ def api_report(
         "last_work_dismissed": last_work_dismissed,
         "carryover": carryover,
         "focus_sessions": focus_sessions,
+        "focus_summary": focus_summary,
         "timeline": timeline,
         "available_dates": STORE.get_available_dates(limit=90),
     }
@@ -415,6 +417,12 @@ def api_focus_start(body: FocusStartReq) -> Dict[str, Any]:
 def api_focus_stop(body: Optional[FocusStopReq] = None) -> Dict[str, Any]:
     snap = FOCUS.stop(completed=bool(body.completed) if body else False)
     return {"ok": True, "focus": snap}
+
+
+@app.delete("/api/focus/{session_id}")
+def api_focus_delete(session_id: int) -> Dict[str, Any]:
+    ok = STORE.delete_focus_session(session_id)
+    return {"ok": ok}
 
 
 # --- 자리 비움 복귀 & 웰빙 휴식 알림 ---

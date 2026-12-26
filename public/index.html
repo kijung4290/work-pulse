@@ -306,6 +306,10 @@
               </div>
               <div class="ai-review-body" id="aiReviewBody"></div>
             </div>
+            <div class="interruption-wrap" id="interruptionDriversWrap">
+              <div class="focus-mini-head">핵심 업무 중 전환 요인 Top 3</div>
+              <div class="interruption-list" id="interruptionDriversList"></div>
+            </div>
             <div class="focus-mini-head">가장 몰입한 구간</div>
             <div class="focus-list" id="focusBlockList"></div>
           </article>
@@ -317,12 +321,13 @@
             <div class="card-head">
               <div>
                 <h2>어디에 시간을 썼나요?</h2>
-                <p class="card-sub">유형·#프로젝트·프로그램·문서 단위로 살펴보세요.</p>
+                <p class="card-sub">유형·#프로젝트·프로그램·웹 서비스·문서 단위로 살펴보세요.</p>
               </div>
               <div class="pill-tabs" role="tablist" aria-label="분석 보기 전환">
                 <button type="button" class="pill-tab active" data-bktab="categories">업무 유형</button>
                 <button type="button" class="pill-tab" data-bktab="tags">#프로젝트</button>
                 <button type="button" class="pill-tab" data-bktab="programs">프로그램</button>
+                <button type="button" class="pill-tab" data-bktab="web">웹 서비스</button>
                 <button type="button" class="pill-tab" data-bktab="works">주요 작업</button>
               </div>
             </div>
@@ -335,6 +340,10 @@
             </div>
             <div class="bk-panel" id="bk-programs">
               <div class="bar-list" id="programList"></div>
+            </div>
+            <div class="bk-panel" id="bk-web">
+              <div class="web-summary-line" id="webServiceSummary"></div>
+              <div class="bar-list" id="webServiceList"></div>
             </div>
             <div class="bk-panel" id="bk-works">
               <div class="work-table-wrap">
@@ -426,6 +435,26 @@
             </div>
           </article>
         </div>
+
+        <!-- Row 4: Focus Session (Deep Work) History & Stats -->
+        <article class="card focus-history-card" id="focusHistoryCard">
+          <div class="card-head">
+            <div>
+              <h2>집중 세션(딥워크) 기록 · 통계</h2>
+              <p class="card-sub">포모도로·딥워크 타이머로 쌓은 집중 기록과 완주율, 방해 횟수를 확인하세요.</p>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn-secondary btn-sm" id="btnStartFocusFromHistory">+ 집중 세션 시작</button>
+            </div>
+          </div>
+          <div class="focus-stat-strip">
+            <div class="focus-stat-pill"><span>세션 수</span><strong class="mono" id="focusStatCount">0회</strong></div>
+            <div class="focus-stat-pill"><span>완주율</span><strong class="mono" id="focusStatRate">0%</strong></div>
+            <div class="focus-stat-pill"><span>누적 집중</span><strong class="mono" id="focusStatTotal">0분</strong></div>
+            <div class="focus-stat-pill"><span>방해 감지</span><strong class="mono" id="focusStatDistract">0회</strong></div>
+          </div>
+          <div class="focus-history-list" id="focusHistoryList"></div>
+        </article>
       </section>
 
       <!-- VIEW 2: CALENDAR & DAILY LOGS (달력 · 일기록) -->
