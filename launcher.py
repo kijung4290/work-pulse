@@ -21,7 +21,9 @@ import uvicorn
 
 from autostart import is_autostart_enabled, set_autostart
 from config import DEFAULT_PORT, SETTINGS
+from scheduler import SCHEDULER
 from server import app
+from tracker import TRACKER
 from tray import TrayController
 from updates import UPDATER
 
@@ -98,7 +100,9 @@ def main() -> None:
             on_open_dashboard=lambda: _open_app_window(URL),
             on_quit=lambda: os._exit(0),
         )
-        tray.start()
+        if tray.start():
+            TRACKER.set_notifier(tray.notify)
+            SCHEDULER.set_notifier(tray.notify)
 
     if not no_open:
         def open_when_ready() -> None:

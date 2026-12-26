@@ -142,6 +142,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "privacy": {
         "mask_pii_in_titles": True,
+        "retention_days": 0,  # 0=영구 보관, 90/180/365일 경과 시 상세 창 제목만 익명화
         "excluded_apps": [
             "LockApp.exe",
             "LogonUI.exe",
@@ -163,6 +164,26 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
             "시크릿",
             "Incognito",
         ],
+    },
+    "nudges": {
+        "morning_brief_notify": True,
+        "idle_return_enabled": True,
+        "idle_return_min_minutes": 15,
+        "pre_mail_reminder_enabled": True,
+        "pre_mail_reminder_minutes": 15,
+        "break_reminder_enabled": True,
+        "break_interval_minutes": 75,
+        "focus_distraction_enabled": True,
+        "focus_distraction_seconds": 60,
+    },
+    "ui": {
+        "theme": "light",  # light | dark | system
+    },
+    "ai": {
+        "enabled": False,
+        "provider": "ollama",
+        "endpoint": "http://127.0.0.1:11434",
+        "model": "",
     },
     "mail": {
         "preset": "gmail",

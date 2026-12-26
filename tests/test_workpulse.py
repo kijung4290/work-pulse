@@ -244,3 +244,237 @@ def test_fastapi_self_check_endpoints():
     r_preview = client.get("/api/report/email-preview?date=2026-12-01&scope=daily")
     assert r_preview.status_code == 200
     assert "주간 팀회의" in r_preview.json()["html_body"]
+
+
+def test_v13_morning_brief_idle_return_and_pre_mail_reminder():
+    client = TestClient(app)
+
+    # 1) 어제 회고의 '내일 먼저 할 일'이 다음 날 아침 브리핑으로 표시되고 완료 체크 가능
+    STORE.save_reflection(
+        date_str="2026-12-05",
+        mood=4,
+        done_well="문서 초안 완료",
+        tomorrow_first="오전 9시 예산안 최종 검토",
+    )
+    r_next_day = client.get("/api/report?date=2026-12-06&scope=daily")
+    assert r_next_day.status_code == 200
+    brief = r_next_day.json()["morning_brief"]
+    assert brief is not None
+    assert brief["source_date"] == "2026-12-05"
+    assert brief["text"] == "오전 9시 예산안 최종 검토"
+    assert brief["done"] is False
+
+    r_done = client.post("/api/reflection/2026-12-05/next-action-done", json={"done": True})
+    assert r_done.status_code == 200
+    assert r_done.json()["reflection"]["tomorrow_first_done"] is True
+
+    # 2) 자리 비움 복귀 시 오프라인 업무 원클릭 편입
+    from tracker import TRACKER
+    t_start = datetime(2026, 12, 6, 14, 0, 0).timestamp()
+    t_end = datetime(2026, 12, 6, 14, 35, 0).timestamp()
+    prompt = TRACKER.record_idle_return_prompt(t_start, t_end)
+    assert prompt is not None and prompt["minutes"] == 35
+
+    r_conv = client.post(
+        f"/api/idle-return/{prompt['id']}/convert",
+        json={"kind": "회의", "title": "부서 협업 회의", "minutes": 35},
+    )
+    assert r_conv.status_code == 200
+    assert r_conv.json()["converted"] is True
+    ref_after = STORE.get_reflection("2026-12-06")
+    assert any(o["title"] == "부서 협업 회의" and o["minutes"] == 35 for o in ref_after["offline_activities"])
+
+    # 3) 예약 메일 발송 전 10초 회고 리마인더 트리거 확인
+    SETTINGS.update({
+        "schedule": {"enabled": True, "send_time": "17:50", "days": [0, 1, 2, 3, 4, 5, 6], "scope": "daily"},
+        "nudges": {"pre_mail_reminder_enabled": True, "pre_mail_reminder_minutes": 15},
+    })
+    notified = []
+    SCHEDULER.set_notifier(lambda title, msg: notified.append((title, msg)))
+    try:
+        # 2026-12-07은 회고가 비어 있음 -> 17:40 체크 시 리마인더 발동
+        SCHEDULER.check_once(now=datetime(2026, 12, 7, 17, 40, 0))
+        assert len(notified) >= 1
+        assert "회고" in notified[0][0]
+    finally:
+        SCHEDULER.set_notifier(None)
+        SCHEDULER.dismiss_reflection_reminder()
+
+
+def test_v13_custom_categories_tags_worklog_and_monthly():
+    client = TestClient(app)
+
+    # 사용자 정의 카테고리 추가
+    r_cat = client.post(
+        "/api/categories",
+        json={"name": "민원·사례관리", "color": "#0EA5E9", "description": "현장 상담 및 민원 응대"},
+    )
+    assert r_cat.status_code == 200
+    assert any(c["id"] == "민원·사례관리" for c in r_cat.json()["categories"])
+
+    # 프로젝트 #태그 추가
+    r_tag = client.post(
+        "/api/tags",
+        json={"tag_name": "#2026예산", "match_type": "title", "pattern": "예산", "color": "#4F46E5"},
+    )
+    assert r_tag.status_code == 200
+    tag_id = r_tag.json()["tag"]["id"]
+
+    # 12월 여러 날짜 데이터 생성 (월간 히트맵 + 상관 인사이트 검증)
+    for d_idx, (day_str, mood, dur_sec) in enumerate([
+        ("2026-12-10", 5, 5400),
+        ("2026-12-11", 4, 4800),
+        ("2026-12-12", 2, 1800),
+    ]):
+        STORE.clear_date(day_str)
+        ts = datetime.strptime(f"{day_str} 10:00:00", "%Y-%m-%d %H:%M:%S").timestamp()
+        STORE.record_sample(
+            ts=ts,
+            duration_sec=dur_sec,
+            active_input_sec=int(dur_sec * 0.8),
+            app_name="EXCEL.EXE",
+            app_display="Microsoft Excel",
+            window_title=f"2026_예산집행표_{d_idx}.xlsx - Excel",
+            work_item=f"2026_예산집행표_{d_idx}.xlsx",
+            category="표·예산·데이터",
+        )
+        STORE.save_reflection(date_str=day_str, mood=mood, done_well=f"{day_str} 예산 정리 완료")
+
+    # 리포트에서 #프로젝트 태그 집계 확인
+    r_rep = client.get("/api/report?date=2026-12-10&scope=daily")
+    assert r_rep.status_code == 200
+    tags = r_rep.json()["analysis"]["tags"]
+    assert any(t["tag"] == "2026예산" and t["seconds"] == 5400 for t in tags)
+
+    # 업무일지 초안 (plain & markdown) 확인
+    r_wl_plain = client.get("/api/export/worklog?date=2026-12-10&scope=daily&format=plain")
+    assert r_wl_plain.status_code == 200
+    assert "■ 1. 업무 유형별 수행 내역" in r_wl_plain.json()["content"]
+    assert "#2026예산" in r_wl_plain.json()["content"]
+
+    r_wl_md = client.get("/api/export/worklog?date=2026-12-10&scope=daily&format=markdown")
+    assert r_wl_md.status_code == 200
+    assert "## 1. 업무 유형별 수행 내역" in r_wl_md.json()["content"]
+
+    # 월간 캘린더 & 달력별 일기록(작업·일기) 확인
+    r_mon = client.get("/api/monthly?month=2026-12")
+    assert r_mon.status_code == 200
+    mon = r_mon.json()["monthly"]
+    assert mon["year"] == 2026 and mon["month"] == 12
+    assert mon["summary"]["active_days"] >= 3
+    assert mon["summary"]["avg_mood"] is not None
+    assert len(mon["insights"]) >= 1
+    day10 = next(d for d in mon["days"] if d["date_str"] == "2026-12-10")
+    assert day10["has_diary"] is True
+    assert "예산 정리 완료" in day10["done_well"]
+    assert len(day10["top_work_items"]) >= 1
+    assert len(day10["top_categories"]) >= 1
+    assert day10["first_active"] != "-"
+
+    # 정리
+    client.delete(f"/api/tags/{tag_id}")
+    client.delete("/api/categories/민원·사례관리")
+
+
+def test_v13_focus_timer_timed_pause_batch_backup_prune_and_local_ai():
+    client = TestClient(app)
+    from focus import FOCUS
+    from tray import create_tray_icon_image
+
+    # 1) 트레이 아이콘 상태별 생성 확인
+    img_focus = create_tray_icon_image(paused=False, focusing=True)
+    assert img_focus.size == (64, 64)
+
+    # 2) 집중 세션 시작 -> 비핵심 창 방해 넛지 -> 종료 및 DB 기록 확인
+    r_start = client.post("/api/focus/start", json={"minutes": 25, "label": "사업계획서 집중"})
+    assert r_start.status_code == 200
+    assert r_start.json()["focus"]["active"] is True
+
+    nudges_fired = []
+    cfg = SETTINGS.get()
+    cfg["nudges"]["focus_distraction_enabled"] = True
+    cfg["nudges"]["focus_distraction_seconds"] = 30
+    msg = FOCUS.tick(
+        elapsed_sec=35,
+        category="소통·메일·협업",
+        is_idle=False,
+        cfg=cfg,
+        notify_cb=lambda t, m: nudges_fired.append((t, m)),
+    )
+    assert msg is not None and len(nudges_fired) == 1
+    assert FOCUS.snapshot()["distractions"] == 1
+
+    r_stop = client.post("/api/focus/stop", json={"completed": True})
+    assert r_stop.status_code == 200
+    assert r_stop.json()["focus"]["active"] is False
+    assert r_stop.json()["focus"]["today_completed_count"] >= 1
+
+    # 3) 시간 한정 일시정지 (30분) & 재개
+    r_pause = client.post("/api/tracking/toggle", json={"paused": True, "duration_min": 30})
+    assert r_pause.status_code == 200
+    assert r_pause.json()["paused"] is True
+    assert r_pause.json()["live"]["paused_until_text"] is not None
+    client.post("/api/tracking/toggle", json={"paused": False})
+
+    # 4) 타임라인 일괄 분류 변경 & 일괄 삭제
+    day = "2026-12-15"
+    STORE.clear_date(day)
+    t0 = datetime(2026, 12, 15, 11, 0, 0).timestamp()
+    s1 = STORE.record_sample(
+        ts=t0, duration_sec=300, app_name="notepad.exe", app_display="메모장",
+        window_title="메모1.txt", work_item="메모1.txt", category="파일 정리·기타",
+    )
+    s2 = STORE.record_sample(
+        ts=t0 + 400, duration_sec=300, app_name="notepad.exe", app_display="메모장",
+        window_title="메모2.txt", work_item="메모2.txt", category="파일 정리·기타",
+    )
+    r_bcat = client.post("/api/sessions/batch-category", json={"ids": [s1, s2], "category": "문서·기안 작성"})
+    assert r_bcat.status_code == 200 and r_bcat.json()["updated"] == 2
+    r_bdel = client.post("/api/sessions/batch-delete", json={"ids": [s1, s2]})
+    assert r_bdel.status_code == 200 and r_bdel.json()["deleted"] == 2
+
+    # 5) 오래된 창 제목 보관 주기 정리 (시간 통계 유지 + 창 제목 익명화)
+    old_day = "2024-01-10"
+    old_ts = datetime(2024, 1, 10, 10, 0, 0).timestamp()
+    STORE.record_sample(
+        ts=old_ts, duration_sec=600, app_name="Hwp.exe", app_display="한컴오피스 한글",
+        window_title="오래된_기밀_문서.hwpx", work_item="오래된_기밀_문서.hwpx", category="문서·기안 작성",
+    )
+    r_prune = client.post("/api/privacy/prune", json={"retention_days": 90})
+    assert r_prune.status_code == 200 and r_prune.json()["pruned"] >= 1
+    old_rows = STORE.get_sessions(old_day, old_day)
+    assert old_rows[0]["duration_sec"] == 600
+    assert old_rows[0]["window_title"] == ""
+    assert old_rows[0]["work_item"] == "[보관 기간 경과 기록]"
+
+    # 6) ZIP 백업 내보내기 및 복원 왕복 테스트
+    r_exp = client.get("/api/backup/export?include_secrets=false")
+    assert r_exp.status_code == 200
+    assert r_exp.headers["content-type"] == "application/zip"
+    zip_bytes = r_exp.content
+    assert len(zip_bytes) > 100
+
+    r_imp = client.post("/api/backup/import", content=zip_bytes, headers={"Content-Type": "application/zip"})
+    assert r_imp.status_code == 200
+    assert r_imp.json()["restored_db"] is True
+
+    # 7) 선택형 로컬 Ollama AI (외부 주소 차단 + 로컬 모킹 응답 검증)
+    from local_ai import _validate_local_endpoint
+    try:
+        _validate_local_endpoint("https://api.openai.com")
+        assert False, "외부 클라우드 주소는 차단되어야 합니다."
+    except ValueError:
+        pass
+
+    SETTINGS.update({"ai": {"enabled": True, "endpoint": "http://127.0.0.1:11434", "model": "llama3.2"}})
+    class _FakeResp:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self, *_a): return '{"response": "오늘 차분하게 집중하셨네요!"}'.encode("utf-8")
+
+    with patch("local_ai.urlopen", return_value=_FakeResp()):
+        r_ai = client.post("/api/ai/review", json={"date": "2026-12-10", "scope": "daily"})
+        assert r_ai.status_code == 200
+        assert "집중하셨네요" in r_ai.json()["review"]
+    SETTINGS.update({"ai": {"enabled": False}})
+

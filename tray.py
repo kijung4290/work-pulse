@@ -1,7 +1,7 @@
 """
-워크펄스(WorkPulse) · Windows 시스템 트레이 아이콘 관리 모듈
+워크펄스(WorkPulse) · Windows 시스템 트레이 아이콘 관리 모듈 (v1.3.0)
 - 창을 닫아도 트레이에서 백그라운드 기록과 메일 스케줄러가 계속 동작
-- 트레이 우클릭 메뉴: 대시보드 열기 / 기록 일시정지·재개 / 지금 보고서 보내기 / 업데이트 확인 / 완전 종료
+- 시간 한정 일시정지(30분/1시간), 집중 세션(25분/50분) 시작·종료, 알림(notify) 지원
 """
 
 from __future__ import annotations
@@ -11,18 +11,26 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageDraw
 
+from focus import FOCUS
 from mailer import send_work_report
 from tracker import TRACKER
 from updates import UPDATER, VERSION
 
 
-def create_tray_icon_image(paused: bool = False) -> Image.Image:
+def create_tray_icon_image(paused: bool = False, focusing: bool = False) -> Image.Image:
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    bg = (100, 116, 139, 255) if paused else (29, 78, 216, 255)
-    accent = (226, 232, 240, 255) if paused else (52, 211, 153, 255)
+    if paused:
+        bg = (100, 116, 139, 255)
+        accent = (226, 232, 240, 255)
+    elif focusing:
+        bg = (79, 70, 229, 255)  # 집중 모드 인디고
+        accent = (250, 204, 21, 255)  # 집중 골드 도트
+    else:
+        bg = (29, 78, 216, 255)
+        accent = (52, 211, 153, 255)
 
     # 둥근 사각형 배경
     draw.rounded_rectangle([4, 4, 60, 60], radius=16, fill=bg)
@@ -41,6 +49,32 @@ class TrayController:
         self._icon = None
         self._thread: Optional[threading.Thread] = None
 
+    def notify(self, title: str, message: str) -> None:
+        if self._icon is not None:
+            try:
+                self._icon.notify(message, title or "워크펄스")
+            except Exception:
+                pass
+
+    def refresh_icon(self) -> None:
+        if self._icon is None:
+            return
+        try:
+            paused = TRACKER.is_paused()
+            focusing = FOCUS.is_active()
+            self._icon.icon = create_tray_icon_image(paused=paused, focusing=focusing)
+            if paused:
+                snap = TRACKER.snapshot()
+                until = f" ~{snap['paused_until_text']}" if snap.get("paused_until_text") else ""
+                self._icon.title = f"워크펄스 v{VERSION} (일시정지{until})"
+            elif focusing:
+                self._icon.title = f"워크펄스 v{VERSION} (집중 세션 진행 중)"
+            else:
+                self._icon.title = f"워크펄스 v{VERSION} (업무 기록 중)"
+            self._icon.update_menu()
+        except Exception:
+            pass
+
     def start(self) -> bool:
         try:
             import pystray
@@ -53,9 +87,29 @@ class TrayController:
         def toggle_pause(icon, item):
             new_paused = not TRACKER.is_paused()
             TRACKER.set_paused(new_paused)
-            icon.icon = create_tray_icon_image(paused=new_paused)
-            icon.title = f"워크펄스 v{VERSION} ({'일시정지됨' if new_paused else '업무 기록 중'})"
-            icon.update_menu()
+            self.refresh_icon()
+
+        def pause_for(minutes: int):
+            def _action(icon, item):
+                TRACKER.set_paused(True, duration_min=minutes)
+                self.refresh_icon()
+                self.notify("워크펄스 일시정지", f"{minutes}분 동안 기록을 멈춥니다. 시간이 지나면 자동 재개됩니다.")
+            return _action
+
+        def toggle_focus_25(icon, item):
+            if FOCUS.is_active():
+                FOCUS.stop(completed=False)
+                self.refresh_icon()
+                self.notify("집중 세션 종료", "진행 중이던 집중 세션을 마쳤습니다.")
+            else:
+                FOCUS.start(minutes=25, label="트레이 25분 집중")
+                self.refresh_icon()
+                self.notify("25분 집중 세션 시작", "방해 없이 차분하게 몰입해 보세요!")
+
+        def start_focus_50(icon, item):
+            FOCUS.start(minutes=50, label="트레이 50분 딥워크")
+            self.refresh_icon()
+            self.notify("50분 딥워크 시작", "깊은 몰입 세션을 시작했습니다.")
 
         def send_now_action(icon, item):
             def worker():
@@ -88,10 +142,20 @@ class TrayController:
 
         menu = pystray.Menu(
             pystray.MenuItem("오늘 돌아보기 열기", open_action, default=True),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                lambda item: "집중 세션 종료" if FOCUS.is_active() else "25분 집중 세션 시작",
+                toggle_focus_25,
+            ),
+            pystray.MenuItem("50분 딥워크 시작", start_focus_50),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 lambda item: "기록 다시 시작" if TRACKER.is_paused() else "기록 잠시 멈추기",
                 toggle_pause,
             ),
+            pystray.MenuItem("30분만 일시정지", pause_for(30)),
+            pystray.MenuItem("1시간만 일시정지", pause_for(60)),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem("지금 내 메일로 하루 회고 받기", send_now_action),
             pystray.MenuItem("업데이트 확인", check_update_action),
             pystray.Menu.SEPARATOR,
@@ -100,7 +164,7 @@ class TrayController:
 
         self._icon = pystray.Icon(
             "WorkPulse",
-            create_tray_icon_image(paused=TRACKER.is_paused()),
+            create_tray_icon_image(paused=TRACKER.is_paused(), focusing=FOCUS.is_active()),
             f"워크펄스 v{VERSION} (업무 기록 중)",
             menu,
         )

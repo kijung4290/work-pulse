@@ -1,24 +1,32 @@
 """
-워크펄스(WorkPulse) · 로컬 SQLite 저장소
-- activity_sessions: 연속 활동 세션 병합 저장 (active_input_sec 포함, v1.0.0 DB 자동 마이그레이션)
-- daily_reflections: 오늘의 한 줄 회고 · 내일 먼저 할 일 · 오프라인 업무(회의/상담 등) 기록
+워크펄스(WorkPulse) · 로컬 SQLite 저장소 (v1.3.0)
+- activity_sessions: 연속 활동 세션 병합 저장 (active_input_sec 포함, 자동 마이그레이션)
+- daily_reflections: 오늘의 한 줄 회고 · 내일 먼저 할 일(완료 체크 포함) · 오프라인 업무(회의/상담 등) 기록
 - custom_rules: 사용자 정의 업무 카테고리 분류 규칙
+- custom_categories: 사용자 추가 업무 카테고리
+- project_tags: 키워드 기반 #프로젝트 태그 규칙
+- focus_sessions: 집중 세션(딥워크/포모도로) 기록
 - mail_logs: 예약/수동 메일 보고서 발송 이력 및 중복 발송 방지 키
 """
 
 from __future__ import annotations
 
+import calendar
 import csv
 import io
 import json
+import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
-from datetime import datetime
+import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from config import get_db_path
+from config import SETTINGS, get_db_path, get_settings_path
 
 
 class ActivityStore:
@@ -65,6 +73,7 @@ class ActivityStore:
                     mood INTEGER NOT NULL DEFAULT 0,
                     done_well TEXT NOT NULL DEFAULT '',
                     tomorrow_first TEXT NOT NULL DEFAULT '',
+                    tomorrow_first_done INTEGER NOT NULL DEFAULT 0,
                     offline_activities TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL DEFAULT ''
                 );
@@ -77,6 +86,36 @@ class ActivityStore:
                     label TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS custom_categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    color TEXT NOT NULL DEFAULT '#2563EB',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS project_tags (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tag_name TEXT NOT NULL,
+                    match_type TEXT NOT NULL DEFAULT 'title',  -- title | app
+                    pattern TEXT NOT NULL,
+                    color TEXT NOT NULL DEFAULT '#4F46E5',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS focus_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date_str TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    planned_min INTEGER NOT NULL,
+                    actual_sec INTEGER NOT NULL,
+                    distractions INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_focus_date ON focus_sessions(date_str);
 
                 CREATE TABLE IF NOT EXISTS mail_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,6 +139,15 @@ class ActivityStore:
             if "active_input_sec" not in cols:
                 conn.execute(
                     "ALTER TABLE activity_sessions ADD COLUMN active_input_sec INTEGER NOT NULL DEFAULT 0"
+                )
+            # v1.3.0 DB 자동 마이그레이션: tomorrow_first_done 컬럼 누락 시 추가
+            ref_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(daily_reflections)").fetchall()
+            }
+            if "tomorrow_first_done" not in ref_cols:
+                conn.execute(
+                    "ALTER TABLE daily_reflections ADD COLUMN tomorrow_first_done INTEGER NOT NULL DEFAULT 0"
                 )
 
     def record_sample(
@@ -226,9 +274,49 @@ class ActivityStore:
             cur = conn.execute("DELETE FROM activity_sessions WHERE id = ?", (int(session_id),))
             return cur.rowcount > 0
 
+    def delete_sessions_batch(self, session_ids: List[int]) -> int:
+        ids = [int(i) for i in (session_ids or []) if str(i).isdigit()]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(f"DELETE FROM activity_sessions WHERE id IN ({placeholders})", ids)
+            return cur.rowcount
+
+    def update_sessions_category_batch(self, session_ids: List[int], category: str) -> int:
+        ids = [int(i) for i in (session_ids or []) if str(i).isdigit()]
+        cat = (category or "").strip()
+        if not ids or not cat:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE activity_sessions SET category = ? WHERE id IN ({placeholders}) AND is_idle = 0",
+                [cat, *ids],
+            )
+            return cur.rowcount
+
     def clear_date(self, date_str: str) -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM activity_sessions WHERE date_str = ?", (date_str,))
+            return cur.rowcount
+
+    def prune_old_titles(self, retention_days: int) -> int:
+        """보관 주기가 지난 기록의 상세 창 제목만 익명화하고 시간·유형 통계는 유지한다."""
+        days = int(retention_days or 0)
+        if days <= 0:
+            return 0
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE activity_sessions
+                SET window_title = '', work_item = '[보관 기간 경과 기록]'
+                WHERE date_str < ? AND is_idle = 0
+                  AND (window_title != '' OR work_item != '[보관 기간 경과 기록]')
+                """,
+                (cutoff,),
+            )
             return cur.rowcount
 
     def export_csv(self, start_date: str, end_date: Optional[str] = None) -> str:
@@ -257,7 +345,7 @@ class ActivityStore:
             ])
         return "\ufeff" + buf.getvalue()
 
-    # --- 오늘의 셀프 회고 & 오프라인 업무 기록 ---
+    # --- 오늘의 셀프 회고 & 오프라인 업무 기록 & 아침 브리핑 ---
 
     def _decode_reflection(self, date_str: str, row: Optional[sqlite3.Row]) -> Dict[str, Any]:
         if row is None:
@@ -266,6 +354,7 @@ class ActivityStore:
                 "mood": 0,
                 "done_well": "",
                 "tomorrow_first": "",
+                "tomorrow_first_done": False,
                 "offline_activities": [],
                 "updated_at": "",
             }
@@ -275,11 +364,13 @@ class ActivityStore:
                 offline = []
         except Exception:
             offline = []
+        done_val = row["tomorrow_first_done"] if "tomorrow_first_done" in row.keys() else 0
         return {
             "date_str": row["date_str"],
             "mood": int(row["mood"] or 0),
             "done_well": str(row["done_well"] or ""),
             "tomorrow_first": str(row["tomorrow_first"] or ""),
+            "tomorrow_first_done": bool(done_val),
             "offline_activities": offline,
             "updated_at": str(row["updated_at"] or ""),
         }
@@ -287,7 +378,11 @@ class ActivityStore:
     def get_reflection(self, date_str: str) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT date_str, mood, done_well, tomorrow_first, offline_activities, updated_at FROM daily_reflections WHERE date_str = ?",
+                """
+                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
+                FROM daily_reflections
+                WHERE date_str = ?
+                """,
                 (date_str,),
             ).fetchone()
             return self._decode_reflection(date_str, row)
@@ -296,7 +391,7 @@ class ActivityStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT date_str, mood, done_well, tomorrow_first, offline_activities, updated_at
+                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
                 FROM daily_reflections
                 WHERE date_str >= ? AND date_str <= ?
                 ORDER BY date_str DESC
@@ -304,6 +399,45 @@ class ActivityStore:
                 (start_date, end_date),
             ).fetchall()
             return [self._decode_reflection(r["date_str"], r) for r in rows]
+
+    def get_latest_morning_brief(self, target_date: str, lookback_days: int = 7) -> Optional[Dict[str, Any]]:
+        """target_date 이전 최근 7일 내 적어둔 '내일 먼저 할 일' 중 가장 최신 항목을 조회."""
+        try:
+            dt = datetime.strptime(target_date, "%Y-%m-%d")
+        except ValueError:
+            return None
+        min_date = (dt - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT date_str, tomorrow_first, tomorrow_first_done
+                FROM daily_reflections
+                WHERE date_str < ? AND date_str >= ? AND TRIM(tomorrow_first) != ''
+                ORDER BY date_str DESC
+                LIMIT 1
+                """,
+                (target_date, min_date),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "source_date": row["date_str"],
+                "text": str(row["tomorrow_first"] or "").strip(),
+                "done": bool(row["tomorrow_first_done"]),
+            }
+
+    def set_tomorrow_first_done(self, source_date: str, done: bool) -> Dict[str, Any]:
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE daily_reflections
+                SET tomorrow_first_done = ?, updated_at = ?
+                WHERE date_str = ?
+                """,
+                (1 if done else 0, now, source_date),
+            )
+        return self.get_reflection(source_date)
 
     def save_reflection(
         self,
@@ -313,6 +447,7 @@ class ActivityStore:
         done_well: str = "",
         tomorrow_first: str = "",
         offline_activities: Optional[List[Dict[str, Any]]] = None,
+        tomorrow_first_done: Optional[bool] = None,
     ) -> Dict[str, Any]:
         mood_val = max(0, min(5, int(mood or 0)))
         clean_offline: List[Dict[str, Any]] = []
@@ -327,14 +462,29 @@ class ActivityStore:
 
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT tomorrow_first, tomorrow_first_done FROM daily_reflections WHERE date_str = ?",
+                (date_str,),
+            ).fetchone()
+            tf_clean = str(tomorrow_first or "").strip()[:800]
+            if tomorrow_first_done is not None:
+                done_int = 1 if tomorrow_first_done else 0
+            elif existing is not None and existing["tomorrow_first"] == tf_clean:
+                done_int = int(existing["tomorrow_first_done"] or 0)
+            else:
+                done_int = 0
+
             conn.execute(
                 """
-                INSERT INTO daily_reflections (date_str, mood, done_well, tomorrow_first, offline_activities, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO daily_reflections (
+                    date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date_str) DO UPDATE SET
                     mood = excluded.mood,
                     done_well = excluded.done_well,
                     tomorrow_first = excluded.tomorrow_first,
+                    tomorrow_first_done = excluded.tomorrow_first_done,
                     offline_activities = excluded.offline_activities,
                     updated_at = excluded.updated_at
                 """,
@@ -342,12 +492,38 @@ class ActivityStore:
                     date_str,
                     mood_val,
                     str(done_well or "").strip()[:1500],
-                    str(tomorrow_first or "").strip()[:800],
+                    tf_clean,
+                    done_int,
                     json.dumps(clean_offline, ensure_ascii=False),
                     now,
                 ),
             )
         return self.get_reflection(date_str)
+
+    def append_offline_activity(
+        self,
+        date_str: str,
+        *,
+        kind: str,
+        title: str,
+        minutes: int,
+    ) -> Dict[str, Any]:
+        """기존 회고 내용을 보존하면서 오프라인 업무 항목 1건을 추가."""
+        ref = self.get_reflection(date_str)
+        items = list(ref.get("offline_activities") or [])
+        items.append({
+            "kind": (kind or "오프라인 업무").strip()[:30],
+            "title": (title or "오프라인 업무").strip()[:100],
+            "minutes": max(1, min(720, int(minutes or 15))),
+        })
+        return self.save_reflection(
+            date_str=date_str,
+            mood=ref.get("mood", 0),
+            done_well=ref.get("done_well", ""),
+            tomorrow_first=ref.get("tomorrow_first", ""),
+            offline_activities=items,
+            tomorrow_first_done=ref.get("tomorrow_first_done", False),
+        )
 
     # --- 사용자 정의 분류 규칙 ---
 
@@ -397,6 +573,170 @@ class ActivityStore:
             cur = conn.execute("DELETE FROM custom_rules WHERE id = ?", (rule_id,))
             return cur.rowcount > 0
 
+    # --- 사용자 정의 카테고리 ---
+
+    def list_custom_categories(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, color, description, created_at FROM custom_categories ORDER BY id ASC"
+            ).fetchall()
+            return [
+                {
+                    "id": r["name"],
+                    "db_id": r["id"],
+                    "name": r["name"],
+                    "color": r["color"],
+                    "desc": r["description"],
+                    "is_custom": True,
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    def add_custom_category(self, name: str, color: str = "#2563EB", description: str = "") -> Dict[str, Any]:
+        clean_name = (name or "").strip()[:30]
+        if not clean_name:
+            raise ValueError("카테고리 이름을 입력해 주세요.")
+        col = (color or "#2563EB").strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", col):
+            col = "#2563EB"
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO custom_categories (name, color, description, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (clean_name, col, (description or "").strip()[:80], now),
+                )
+                db_id = int(cur.lastrowid)
+            except sqlite3.IntegrityError:
+                raise ValueError(f"이미 존재하는 카테고리 이름입니다: {clean_name}")
+            return {
+                "id": clean_name,
+                "db_id": db_id,
+                "name": clean_name,
+                "color": col,
+                "desc": (description or "").strip()[:80],
+                "is_custom": True,
+                "created_at": now,
+            }
+
+    def delete_custom_category(self, name: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM custom_categories WHERE name = ?", ((name or "").strip(),))
+            return cur.rowcount > 0
+
+    # --- 프로젝트 #태그 규칙 ---
+
+    def list_project_tags(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, tag_name, match_type, pattern, color, created_at FROM project_tags ORDER BY id DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def add_project_tag(
+        self,
+        tag_name: str,
+        pattern: str,
+        match_type: str = "title",
+        color: str = "#4F46E5",
+    ) -> Dict[str, Any]:
+        clean_tag = (tag_name or "").strip().lstrip("#")[:30]
+        if not clean_tag:
+            raise ValueError("프로젝트 태그 이름을 입력해 주세요 (예: 2026예산).")
+        pat = (pattern or "").strip()[:80]
+        if not pat:
+            raise ValueError("매칭할 키워드 또는 프로그램명을 입력해 주세요.")
+        mtype = "app" if match_type == "app" else "title"
+        col = (color or "#4F46E5").strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", col):
+            col = "#4F46E5"
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO project_tags (tag_name, match_type, pattern, color, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (clean_tag, mtype, pat, col, now),
+            )
+            tid = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT id, tag_name, match_type, pattern, color, created_at FROM project_tags WHERE id = ?",
+                (tid,),
+            ).fetchone()
+            return dict(row)
+
+    def delete_project_tag(self, tag_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM project_tags WHERE id = ?", (int(tag_id),))
+            return cur.rowcount > 0
+
+    # --- 집중 세션(딥워크/포모도로) 기록 ---
+
+    def add_focus_session(
+        self,
+        *,
+        date_str: str,
+        label: str,
+        planned_min: int,
+        actual_sec: int,
+        distractions: int,
+        completed: bool,
+        started_at: str,
+        ended_at: str,
+    ) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO focus_sessions (
+                    date_str, label, planned_min, actual_sec, distractions, completed, started_at, ended_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    date_str,
+                    (label or "집중 세션").strip()[:100],
+                    max(1, int(planned_min)),
+                    max(0, int(actual_sec)),
+                    max(0, int(distractions)),
+                    1 if completed else 0,
+                    started_at,
+                    ended_at,
+                ),
+            )
+            fid = int(cur.lastrowid)
+            row = conn.execute("SELECT * FROM focus_sessions WHERE id = ?", (fid,)).fetchone()
+            return dict(row)
+
+    def list_focus_sessions(self, start_date: str, end_date: Optional[str] = None) -> List[Dict[str, Any]]:
+        end_d = end_date or start_date
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, date_str, label, planned_min, actual_sec, distractions, completed, started_at, ended_at
+                FROM focus_sessions
+                WHERE date_str >= ? AND date_str <= ?
+                ORDER BY id DESC
+                """,
+                (start_date, end_d),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- 월간 조회용 데이터 번들 ---
+
+    def get_month_bundle(self, year: int, month: int) -> Tuple[str, str, List[Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+        last_day = calendar.monthrange(year, month)[1]
+        start_d = f"{year:04d}-{month:02d}-01"
+        end_d = f"{year:04d}-{month:02d}-{last_day:02d}"
+        sessions = self.get_sessions(start_d, end_d, include_idle=True)
+        refs = self.get_reflections_range(start_d, end_d)
+        ref_map = {r["date_str"]: r for r in refs}
+        focus_list = self.list_focus_sessions(start_d, end_d)
+        return start_d, end_d, sessions, ref_map, focus_list
+
     # --- 메일 발송 이력 ---
 
     def add_mail_log(
@@ -443,6 +783,119 @@ class ActivityStore:
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # --- 데이터 백업 / 복원 (ZIP) ---
+
+    def export_backup_zip(self, include_secrets: bool = False) -> bytes:
+        """SQLite 백업 API로 일관성 있게 DB + 설정을 ZIP 바이트로 내보낸다."""
+        buf = io.BytesIO()
+        with self._lock:
+            tmp_fd, tmp_path_str = tempfile.mkstemp(prefix="wp-backup-", suffix=".db")
+            tmp_path = Path(tmp_path_str)
+            try:
+                # Close raw fd before sqlite3 connects to tmp_path
+                import os as _os
+                _os.close(tmp_fd)
+                with self._connect() as src, sqlite3.connect(str(tmp_path)) as dst:
+                    src.backup(dst)
+
+                settings_data = SETTINGS.get()
+                if not include_secrets and isinstance(settings_data.get("mail"), dict):
+                    settings_data["mail"]["password_encrypted"] = ""
+
+                manifest = {
+                    "app": "WorkPulse",
+                    "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "include_secrets": bool(include_secrets),
+                }
+
+                with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.write(tmp_path, arcname="workpulse.db")
+                    zf.writestr(
+                        "settings.json",
+                        json.dumps(settings_data, ensure_ascii=False, indent=2),
+                    )
+                    zf.writestr(
+                        "manifest.json",
+                        json.dumps(manifest, ensure_ascii=False, indent=2),
+                    )
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        return buf.getvalue()
+
+    def import_backup_zip(self, zip_bytes: bytes) -> Dict[str, Any]:
+        """ZIP 백업 파일을 검증한 뒤 DB와 설정을 안전하게 복원한다."""
+        if not zip_bytes or len(zip_bytes) > 100 * 1024 * 1024:
+            raise ValueError("백업 파일 크기가 올바르지 않습니다 (최대 100MB).")
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("올바른 ZIP 백업 파일이 아닙니다.") from exc
+
+        with zf:
+            names = set(zf.namelist())
+            if "workpulse.db" not in names:
+                raise ValueError("백업 파일 안에 workpulse.db가 없습니다.")
+            db_bytes = zf.read("workpulse.db")
+            if not db_bytes.startswith(b"SQLite format 3\x00"):
+                raise ValueError("유효한 SQLite 데이터베이스 파일이 아닙니다.")
+
+            settings_raw = None
+            if "settings.json" in names:
+                try:
+                    settings_raw = json.loads(zf.read("settings.json").decode("utf-8"))
+                    if not isinstance(settings_raw, dict):
+                        settings_raw = None
+                except Exception as exc:
+                    raise ValueError("settings.json 형식이 올바르지 않습니다.") from exc
+
+        with self._lock:
+            target_db = self.db_path
+            target_db.parent.mkdir(parents=True, exist_ok=True)
+            if target_db.exists():
+                shutil.copy2(target_db, target_db.with_suffix(".db.bak"))
+
+            # WAL/SHM 잔여 파일 제거 후 교체
+            for suffix in ("-wal", "-shm"):
+                p = Path(str(target_db) + suffix)
+                p.unlink(missing_ok=True)
+
+            tmp_db = target_db.with_suffix(".db.restore")
+            tmp_db.write_bytes(db_bytes)
+            # 스키마 검증 및 마이그레이션
+            try:
+                with sqlite3.connect(str(tmp_db)) as check_conn:
+                    check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            except Exception as exc:
+                tmp_db.unlink(missing_ok=True)
+                raise ValueError(f"손상된 데이터베이스 백업입니다: {exc}") from exc
+
+            tmp_db.replace(target_db)
+            self._init_db()
+
+            restored_settings = False
+            if settings_raw is not None:
+                # 백업에 암호화된 비밀번호가 비어있다면 현재 PC의 저장된 비밀번호 유지
+                current_pw = SETTINGS.get().get("mail", {}).get("password_encrypted", "")
+                if (
+                    isinstance(settings_raw.get("mail"), dict)
+                    and not settings_raw["mail"].get("password_encrypted")
+                    and current_pw
+                ):
+                    settings_raw["mail"]["password_encrypted"] = current_pw
+                spath = get_settings_path()
+                tmp_s = spath.with_suffix(".json.tmp")
+                tmp_s.write_text(json.dumps(settings_raw, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp_s.replace(spath)
+                SETTINGS.load()
+                restored_settings = True
+
+        return {
+            "ok": True,
+            "restored_db": True,
+            "restored_settings": restored_settings,
+            "available_dates_count": len(self.get_available_dates(limit=365)),
+        }
 
 
 STORE = ActivityStore()

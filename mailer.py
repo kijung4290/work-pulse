@@ -115,6 +115,8 @@ def build_context_analysis(
         goals=settings.get("goals"),
         reflection=reflection,
         baseline_sessions=baseline_sessions,
+        custom_categories=STORE.list_custom_categories(),
+        project_tags=STORE.list_project_tags(),
     )
     return analysis, reflection, sessions
 
@@ -184,6 +186,12 @@ def build_report_email(
     for c in analysis["categories"]:
         core_tag = " [핵심]" if c.get("is_core") else ""
         lines.append(f"- {c['category']}{core_tag}: {c['duration_text']} ({c['percent']}%)")
+
+    if analysis.get("tags"):
+        lines.append("")
+        lines.append("[프로젝트 #태그별 시간]")
+        for t in analysis["tags"]:
+            lines.append(f"- #{t['tag']}: {t['duration_text']} ({t['percent']}%)")
 
     if include_details and analysis["top_work_items"]:
         lines.append("")
@@ -398,6 +406,17 @@ def build_report_email(
                 <div style="font-size:15px;font-weight:700;color:#0F172A;margin-bottom:6px;">업무 유형별 에너지 분배</div>
                 <table width="100%" cellpadding="0" cellspacing="0" border="0">{cat_rows}</table>
               </div>
+
+              {"".join([
+                  '<div style="margin-top:18px;">',
+                  '<div style="font-size:14px;font-weight:700;color:#0F172A;margin-bottom:8px;">프로젝트 #태그별 투입 시간</div>',
+                  '<div>',
+                  "".join(
+                      f'<span style="display:inline-block;margin:3px 6px 3px 0;padding:5px 10px;background:#EEF2FF;border:1px solid #C7D2FE;border-radius:999px;font-size:12px;font-weight:700;color:#3730A3;">#{esc(t["tag"])} · {esc(t["duration_text"])} ({t["percent"]}%)</span>'
+                      for t in (analysis.get("tags") or [])
+                  ),
+                  '</div></div>'
+              ]) if analysis.get("tags") else ""}
 
               {work_section}
             </td>

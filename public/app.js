@@ -4,13 +4,26 @@
     scope: "daily",
     date: "",
     today: "",
+    month: "",
     categories: [],
+    tags: [],
     smtpPresets: {},
     settings: null,
     report: null,
+    monthly: null,
+    selectedMonthDay: null,
+    selectedMonthDayObj: null,
+    calDiaryMood: 0,
     reflection: { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [] },
+    morningBrief: null,
+    activeIdleReturn: null,
+    focus: null,
     selectedHour: null,
+    selectedSessionIds: new Set(),
+    worklogFormat: "plain",
+    worklogFilename: "workpulse_worklog.txt",
     paused: false,
+    themePref: "light",
     updatePollTimer: null,
   };
 
@@ -32,14 +45,12 @@
     el.classList.toggle("error", isError);
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
-      ...opts,
-    });
+    const headers = opts.rawBody ? (opts.headers || {}) : { "Content-Type": "application/json", ...(opts.headers || {}) };
+    const res = await fetch(path, { ...opts, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.detail || data.message || `요청 실패 (${res.status})`);
@@ -56,6 +67,48 @@
     return `${yyyy}-${mm}-${dd}`;
   }
 
+  function shiftMonth(monthStr, deltaMonths) {
+    const [y, m] = monthStr.split("-").map(Number);
+    const dt = new Date(y, m - 1 + deltaMonths, 1);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  function formatMMSS(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  // --- Theme Management ---
+  function applyTheme(pref) {
+    state.themePref = pref || "light";
+    let resolved = state.themePref;
+    if (resolved === "system") {
+      resolved = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    document.documentElement.dataset.theme = resolved === "dark" ? "dark" : "light";
+    try {
+      localStorage.setItem("workpulse_theme", state.themePref);
+    } catch {}
+    const btn = $("#btnThemeToggle");
+    if (btn) btn.textContent = resolved === "dark" ? "☀" : "☾";
+    $$("[data-theme-opt]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.themeOpt === state.themePref);
+    });
+  }
+
+  async function saveThemePref(pref) {
+    applyTheme(pref);
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ ui: { theme: pref } }),
+      });
+    } catch {}
+  }
+
+  // --- Navigation ---
   function switchView(viewName, subTab = null) {
     state.view = viewName;
     $$(".nav-item").forEach((btn) => {
@@ -64,12 +117,16 @@
     $$(".view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${viewName}`);
     });
-    if (viewName === "mail") {
+    if (viewName === "trends") {
+      loadMonthly();
+    } else if (viewName === "mail") {
       loadEmailPreview();
       loadMailLogs();
     } else if (viewName === "settings") {
       if (subTab) switchSettingsTab(subTab);
       loadRules();
+      loadTagsConfig();
+      renderCustomCategoriesList();
     }
   }
 
@@ -83,25 +140,41 @@
     $$(".stab-panel").forEach((p) => p.classList.toggle("active", p.id === `stab-${tabName}`));
   }
 
-  // --- Status & Live Indicator ---
+  // --- Status, Live Indicator, Focus & Nudges ---
   async function refreshStatus() {
     try {
       const data = await api("/api/status");
+      const prevCatSig = state.categories.map((c) => c.id).join("|");
       state.categories = data.categories || [];
+      state.tags = data.tags || [];
       state.smtpPresets = data.smtp_presets || {};
       state.paused = Boolean(data.paused);
       state.today = data.today;
+      state.focus = data.focus || null;
 
       if (!state.date) {
         state.date = data.today;
         $("#datePicker").value = data.today;
       }
+      if (!state.month && data.today) {
+        state.month = data.today.slice(0, 7);
+      }
 
       renderLive(data.live, data.paused);
+      renderFocusWidget(data.focus);
+      renderNudges(data.nudges);
       renderSchedulerStatus(data.scheduler);
       renderUpdater(data.updater, data.data_dir);
-      populateCategorySelects();
-      populateCoreCategoryChecks();
+
+      const newCatSig = state.categories.map((c) => c.id).join("|");
+      if (prevCatSig !== newCatSig) {
+        populateCategorySelects(true);
+        populateCoreCategoryChecks(true);
+        renderCustomCategoriesList();
+      } else {
+        populateCategorySelects(false);
+        populateCoreCategoryChecks(false);
+      }
     } catch (err) {
       console.error(err);
     }
@@ -112,18 +185,24 @@
     const stateLbl = $("#railStateLabel");
     const appEl = $("#railLiveApp");
     const btnToggle = $("#btnToggleTracking");
+    const timedRow = $("#timedPauseRow");
 
     dot.classList.remove("paused", "idle");
 
     if (paused || live?.status === "paused") {
       dot.classList.add("paused");
-      stateLbl.textContent = "잠시 멈춤";
-      appEl.textContent = "기록을 멈춰 두었습니다";
+      const untilTxt = live?.paused_until_text ? ` (~${live.paused_until_text})` : "";
+      stateLbl.textContent = `잠시 멈춤${untilTxt}`;
+      appEl.textContent = live?.paused_until_text
+        ? `${live.paused_until_text}에 자동으로 기록을 재개합니다`
+        : "기록을 멈춰 두었습니다";
       btnToggle.textContent = "재개";
+      timedRow?.classList.add("hidden");
       return;
     }
 
     btnToggle.textContent = "멈추기";
+    timedRow?.classList.remove("hidden");
     if (live?.status === "idle") {
       dot.classList.add("idle");
       stateLbl.textContent = "휴식 · 오프라인";
@@ -137,6 +216,83 @@
     } else {
       stateLbl.textContent = "흐름 기록 중";
       appEl.textContent = "현재 창 확인 중…";
+    }
+  }
+
+  function renderFocusWidget(focus) {
+    if (!focus) return;
+    const card = $("#focusRailCard");
+    const idleBox = $("#focusIdleControls");
+    const activeBox = $("#focusActiveControls");
+    $("#focusTodayCount").textContent = `오늘 ${focus.today_completed_count || 0}회`;
+
+    if (focus.active) {
+      card.classList.add("active");
+      idleBox.classList.add("hidden");
+      activeBox.classList.remove("hidden");
+      $("#focusCountdown").textContent = formatMMSS(focus.remaining_sec);
+      $("#focusActiveLabel").textContent = focus.label || "집중 세션";
+      $("#focusProgressBar").style.width = `${Math.min(100, focus.progress_pct || 0)}%`;
+      $("#focusActiveMeta").textContent = focus.last_nudge_msg
+        ? `방해 ${focus.distractions}회 · 집중 흐름을 지켜보세요`
+        : `방해 ${focus.distractions || 0}회 · 목표 ${focus.planned_min}분`;
+    } else {
+      card.classList.remove("active");
+      idleBox.classList.remove("hidden");
+      activeBox.classList.add("hidden");
+    }
+  }
+
+  function renderMorningBrief(brief) {
+    state.morningBrief = brief || null;
+    const banner = $("#morningBriefBanner");
+    if (!brief || !brief.text) {
+      banner.classList.add("hidden");
+      return;
+    }
+    banner.classList.remove("hidden");
+    $("#morningBriefDateTag").textContent = `${brief.source_date}에 남겨둔 오늘 첫 할 일`;
+    $("#morningBriefText").textContent = brief.text;
+    const chk = $("#chkMorningBriefDone");
+    chk.checked = Boolean(brief.done);
+    chk.closest(".morning-check").classList.toggle("done", Boolean(brief.done));
+  }
+
+  function renderNudges(nudges) {
+    if (!nudges) return;
+
+    // 1) 자리 비움 복귀 오프라인 업무 제안
+    const idleList = nudges.idle_returns || [];
+    const idleBanner = $("#idleReturnBanner");
+    if (idleList.length > 0) {
+      const top = idleList[0];
+      state.activeIdleReturn = top;
+      idleBanner.classList.remove("hidden");
+      $("#idleReturnTitle").textContent =
+        `${top.start_time}~${top.end_time} (${top.minutes}분) 자리 비움이 있었어요. 회의나 상담이었나요?`;
+    } else {
+      state.activeIdleReturn = null;
+      idleBanner.classList.add("hidden");
+    }
+
+    // 2) 눈 휴식·스트레칭 웰빙 알림
+    const brk = nudges.break_alert;
+    const brkBanner = $("#breakAlertBanner");
+    if (brk && brk.active) {
+      brkBanner.classList.remove("hidden");
+      $("#breakAlertText").textContent = brk.message;
+    } else {
+      brkBanner.classList.add("hidden");
+    }
+
+    // 3) 예약 메일 전 10초 회고 리마인더
+    const rem = nudges.reflection_reminder;
+    const remBanner = $("#reflectionReminderBanner");
+    if (rem && rem.message) {
+      remBanner.classList.remove("hidden");
+      $("#reflectionReminderText").textContent = rem.message;
+    } else {
+      remBanner.classList.add("hidden");
     }
   }
 
@@ -188,26 +344,34 @@
     }
   }
 
-  function populateCategorySelects() {
-    const selects = ["#timelineCatFilter", "#ruleCategory", "#modalRuleCategory"];
+  function populateCategorySelects(force = false) {
+    const selects = ["#timelineCatFilter", "#ruleCategory", "#modalRuleCategory", "#batchCategorySelect"];
     selects.forEach((sel) => {
       const el = $(sel);
-      if (!el || el.dataset.populated === "1") return;
+      if (!el || (!force && el.dataset.populated === "1")) return;
+      const prevVal = el.value;
       const keepFirst = sel === "#timelineCatFilter";
-      if (!keepFirst) el.innerHTML = "";
+      if (keepFirst) {
+        el.innerHTML = '<option value="">전체 업무 분류</option>';
+      } else {
+        el.innerHTML = "";
+      }
       state.categories.forEach((c) => {
         const opt = document.createElement("option");
         opt.value = c.id;
         opt.textContent = c.id;
         el.appendChild(opt);
       });
+      if (prevVal && Array.from(el.options).some((o) => o.value === prevVal)) {
+        el.value = prevVal;
+      }
       el.dataset.populated = "1";
     });
   }
 
-  function populateCoreCategoryChecks() {
+  function populateCoreCategoryChecks(force = false) {
     const wrap = $("#coreCategoryChecks");
-    if (!wrap || wrap.dataset.populated === "1" || !state.categories.length) return;
+    if (!wrap || (!force && wrap.dataset.populated === "1") || !state.categories.length) return;
     const activeCore = new Set(state.settings?.goals?.core_categories || [
       "문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"
     ]);
@@ -227,6 +391,8 @@
     try {
       const data = await api(`/api/report?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`);
       state.report = data;
+      state.selectedSessionIds.clear();
+      renderMorningBrief(data.morning_brief);
       renderOverview(data.analysis);
       renderReflection(data.reflection);
       renderTimeline(data.timeline);
@@ -252,7 +418,6 @@
       compPill.classList.add("hidden");
     }
 
-    // Compact summary sub metadata line
     const subItems = [];
     if (a.first_active && a.first_active !== "-") {
       subItems.push(`업무 시간대 ${a.first_active} ~ ${a.last_active}`);
@@ -265,7 +430,6 @@
     }
     $("#summarySubRow").innerHTML = subItems.map((s) => `<span>${esc(s)}</span>`).join("");
 
-    // 4 Calm KPIs
     const gc = a.goal_check || {};
     const rh = a.rhythm || {};
     const eng = a.engagement || {};
@@ -285,7 +449,6 @@
     $("#kpiEngagePct").textContent = eng.active_input_ratio != null ? `${eng.active_input_ratio}%` : "-";
     $("#kpiCoreRatio").textContent = `핵심 업무 ${gc.core_ratio_pct ?? 0}% (목표 ${gc.core_ratio_goal_pct ?? 65}%)`;
 
-    // Coaching Tips & Top Focus Blocks
     const tips = a.coaching_tips || [];
     $("#coachingList").innerHTML = tips.length
       ? tips.map((t) => `<li>${esc(t)}</li>`).join("")
@@ -293,9 +456,197 @@
 
     renderHourlyRibbon(a.hourly, a.categories);
     renderCategoryBars(a.categories);
+    renderTagBars(a.tags);
     renderProgramBars(a.programs);
     renderTopWorkTable(a.top_work_items);
     renderFocusBlocks(a.focus_blocks);
+  }
+
+  // --- Monthly Trends & Calendar Heatmap ---
+  async function loadMonthly() {
+    const targetMonth = state.month || (state.today ? state.today.slice(0, 7) : "");
+    if (!targetMonth) return;
+    try {
+      const data = await api(`/api/monthly?month=${encodeURIComponent(targetMonth)}`);
+      state.monthly = data.monthly;
+      renderMonthly(data.monthly);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  const WEEKDAY_KO = ["월", "화", "수", "목", "금", "토", "일"];
+
+  function renderMonthly(m) {
+    if (!m) return;
+    const s = m.summary || {};
+    $("#monthTitleLabel").textContent = `${m.label} · 달력별 내 일기록`;
+    $("#monthLabelChip").textContent = m.label;
+
+    $("#mKpiTotal").textContent = s.total_work_text || "0분";
+    $("#mKpiDeep").textContent = `깊은 집중(20분+) ${s.total_deep_text || "0분"}`;
+    $("#mKpiGoalDays").textContent = `${s.goal_met_days ?? 0}일`;
+    $("#mKpiStreak").textContent = `최장 연속 기록 ${s.best_streak ?? 0}일`;
+    $("#mKpiMood").textContent = s.avg_mood != null ? `${s.avg_mood} / 5` : "-";
+    $("#mKpiRefDays").textContent = `일기·회고 작성 ${s.reflection_days ?? 0}일`;
+    $("#mKpiFocusCount").textContent = `${s.focus_completed_total ?? 0}회`;
+    $("#mKpiActiveDays").textContent = `기록된 날 ${s.active_days ?? 0}일`;
+
+    // Keep currently selected day if still in this month; else today / latest active / day 1
+    const days = m.days || [];
+    let targetDay = days.find((d) => d.date_str === state.selectedMonthDay)
+      || days.find((d) => d.date_str === state.today)
+      || [...days].reverse().find((d) => d.total_work_sec > 0 || d.has_reflection)
+      || days[0];
+    if (targetDay) {
+      state.selectedMonthDay = targetDay.date_str;
+    }
+
+    // Calendar Grid
+    const grid = $("#monthCalendarGrid");
+    grid.innerHTML = "";
+    for (let i = 0; i < (m.first_weekday || 0); i++) {
+      const empty = document.createElement("div");
+      empty.className = "cal-cell empty";
+      grid.appendChild(empty);
+    }
+
+    days.forEach((d) => {
+      const cell = document.createElement("button");
+      cell.type = "button";
+      const isToday = d.date_str === state.today;
+      cell.className =
+        `cal-cell lv${d.level}` +
+        (state.selectedMonthDay === d.date_str ? " selected" : "") +
+        (isToday ? " today" : "");
+      cell.dataset.date = d.date_str;
+
+      const diaryDot = d.has_diary ? '<span class="cal-diary-dot" title="일기·회고 작성됨"></span>' : "";
+      const moodBadge = d.mood ? `<span class="cal-mood">${d.mood}점</span>` : "";
+      const durLbl = d.total_work_sec > 0 ? d.total_work_text : "";
+      const previewTxt = (d.done_well || "").trim()
+        || (d.top_work_items?.[0]?.work_item || "")
+        || (d.offline_activities?.[0]?.title || "");
+
+      cell.innerHTML = `
+        <div class="cal-cell-top">
+          <span class="mono">${d.day}</span>
+          <span class="cal-badges">${diaryDot}${moodBadge}</span>
+        </div>
+        <div>
+          <div class="cal-dur">${esc(durLbl)}</div>
+          ${previewTxt ? `<div class="cal-preview" title="${esc(previewTxt)}">${esc(previewTxt)}</div>` : ""}
+        </div>
+      `;
+      cell.addEventListener("click", () => {
+        state.selectedMonthDay = d.date_str;
+        $$(".cal-cell").forEach((c) => c.classList.toggle("selected", c.dataset.date === d.date_str));
+        inspectMonthDay(d);
+      });
+      grid.appendChild(cell);
+    });
+
+    // Weekly Trend Bars
+    const wtWrap = $("#weeklyTrendBars");
+    const weeks = m.weekly_trend || [];
+    const maxW = Math.max(3600, ...weeks.map((w) => w.work_sec || 0));
+    if (!weeks.length) {
+      wtWrap.innerHTML = '<div class="empty-state">이번 달 기록이 아직 없습니다.</div>';
+    } else {
+      wtWrap.innerHTML = weeks.map((w) => {
+        const pct = Math.max(3, Math.round((w.work_sec / maxW) * 100));
+        const moodSub = w.avg_mood != null ? ` · 평균 컨디션 ${w.avg_mood}점` : "";
+        return `
+          <div class="bar-row">
+            <div class="bar-row-top">
+              <span class="bar-name">${esc(w.label)} <span class="cat-chip">${w.active_days}일</span></span>
+              <span class="bar-val mono">${esc(w.work_text)} <span>(핵심 ${w.avg_core_pct}%)</span></span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${pct}%;background:var(--accent)"></div>
+            </div>
+            <div class="bar-sub">깊은 집중 ${esc(w.deep_text)}${esc(moodSub)}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // Correlation Insights
+    const ins = m.insights || [];
+    $("#monthInsightsList").innerHTML = ins.map((t) => `<li>${esc(t)}</li>`).join("");
+
+    if (targetDay) {
+      inspectMonthDay(targetDay);
+    }
+  }
+
+  function inspectMonthDay(d) {
+    state.selectedMonthDayObj = d;
+    state.calDiaryMood = Number(d.mood || 0);
+    const wdKo = WEEKDAY_KO[d.weekday] || "";
+    $("#mInspDate").textContent = `${d.date_str} (${wdKo})`;
+    $("#mInspHours").textContent =
+      d.first_active && d.first_active !== "-" ? `${d.first_active} ~ ${d.last_active}` : "";
+
+    const hasAny = d.total_work_sec > 0 || d.has_reflection;
+    $("#mDetailTitle").textContent = hasAny
+      ? `총 ${d.total_work_text} (목표 ${d.goal_progress_pct}%)`
+      : "이날은 아직 기록이 없어요";
+
+    const btn = $("#btnJumpToDay");
+    btn.classList.remove("hidden");
+    btn.dataset.date = d.date_str;
+
+    // Stat pills
+    const pills = [];
+    if (d.active_sec > 0) pills.push(`PC ${d.active_text}`);
+    if (d.offline_min > 0) pills.push(`오프라인 ${d.offline_min}분`);
+    if (d.active_sec > 0) {
+      pills.push(`핵심 ${d.core_ratio_pct}%`);
+      pills.push(`깊은집중 ${d.deep_work_text}`);
+      pills.push(`전환 ${d.switches_per_hour}회/h`);
+    }
+    if (d.focus_completed > 0) pills.push(`집중세션 ${d.focus_completed}회`);
+    $("#mDetailStats").innerHTML = pills.length
+      ? pills.map((p) => `<span class="cal-stat-pill mono">${esc(p)}</span>`).join("")
+      : '<span class="card-sub">PC 활동이 없는 날에도 아래에서 직접 일기·회고를 남길 수 있어요.</span>';
+
+    // Top Categories
+    const cats = d.top_categories || [];
+    $("#mDetailCats").innerHTML = cats.map((c) => `
+      <span class="cat-chip">
+        <span class="cat-dot" style="background:${esc(c.color)}"></span>
+        ${esc(c.category)} · ${esc(c.duration_text)} (${c.percent}%)
+      </span>
+    `).join("");
+
+    // Top Work Items
+    const works = d.top_work_items || [];
+    $("#mDetailWorks").innerHTML = works.length
+      ? works.map((w) => `
+          <div class="cal-work-row">
+            <span class="cal-work-title" title="${esc(w.work_item)}">${esc(w.work_item)} <span class="muted" style="font-weight:400;">· ${esc(w.app_display)}</span></span>
+            <span class="mono muted" style="flex-shrink:0;">${esc(w.duration_text)}</span>
+          </div>
+        `).join("")
+      : (d.offline_activities?.length ? "" : '<div class="card-sub">기록된 PC 주요 작업이 없습니다.</div>');
+
+    // Offline Activities
+    const offs = d.offline_activities || [];
+    $("#mDetailOffline").innerHTML = offs.map((o) => `
+      <span class="offline-chip">${esc(o.kind || "업무")} · ${esc(o.title || "")} (${intOrZero(o.minutes)}분)</span>
+    `).join("");
+
+    // Inline Diary Editor
+    $$("#calMoodRow .cal-mood-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.calMood) === state.calDiaryMood);
+    });
+    $("#calDoneWell").value = d.done_well || "";
+    $("#calTomorrowFirst").value = d.tomorrow_first || "";
+  }
+
+  function intOrZero(v) {
+    return Math.max(0, Number(v) || 0);
   }
 
   // --- Reflection & Offline ---
@@ -307,7 +658,7 @@
       tomorrow_first: r.tomorrow_first || "",
       offline_activities: Array.isArray(r.offline_activities) ? [...r.offline_activities] : [],
     };
-    $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+    $$("#moodRow .mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
     $("#refDoneWell").value = state.reflection.done_well;
     $("#refTomorrowFirst").value = state.reflection.tomorrow_first;
     $("#refSavedStamp").textContent = r.updated_at ? `저장됨 ${r.updated_at.slice(11, 16)}` : "";
@@ -346,6 +697,7 @@
     renderReflection(res.reflection);
     showToast("오늘의 셀프 회고를 저장했습니다.");
     await loadReport();
+    await refreshStatus();
   }
 
   // --- Ribbon, Bars, Tables ---
@@ -439,6 +791,32 @@
     }).join("");
   }
 
+  function renderTagBars(tags) {
+    const wrap = $("#tagList");
+    if (!tags || !tags.length) {
+      wrap.innerHTML = '<div class="empty-state">매칭된 #프로젝트 태그 기록이 없습니다. [목표 · 설정 → 분류 · #태그]에서 프로젝트 키워드를 등록해 보세요.</div>';
+      return;
+    }
+    wrap.innerHTML = tags.map((t) => {
+      const topTxt = (t.top_items || []).map((i) => i.title).join(", ");
+      return `
+        <div class="bar-row">
+          <div class="bar-row-top">
+            <span class="bar-name">
+              <span class="legend-swatch" style="background:${esc(t.color)}"></span>
+              #${esc(t.tag)}
+            </span>
+            <span class="bar-val mono">${esc(t.duration_text)} <span>(${t.percent}%)</span></span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${Math.max(3, t.percent)}%;background:${esc(t.color)}"></div>
+          </div>
+          ${topTxt ? `<div class="bar-sub">${esc(topTxt)}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+  }
+
   function renderProgramBars(progs) {
     const wrap = $("#programList");
     if (!progs || !progs.length) {
@@ -491,7 +869,14 @@
     `).join("");
   }
 
-  // --- Timeline ---
+  // --- Timeline & Batch Management ---
+  function updateBatchBar() {
+    const count = state.selectedSessionIds.size;
+    const bar = $("#timelineBatchBar");
+    bar.classList.toggle("hidden", count === 0);
+    $("#batchCountLabel").textContent = `${count}건 선택됨`;
+  }
+
   function renderTimeline(timeline) {
     const body = $("#timelineBody");
     const q = ($("#timelineSearch").value || "").trim().toLowerCase();
@@ -508,8 +893,11 @@
       return true;
     });
 
+    $("#chkTimelineAll").checked = false;
+    updateBatchBar();
+
     if (!filtered.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty-state">조건에 맞는 기록이 없습니다.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="empty-state">조건에 맞는 기록이 없습니다.</td></tr>';
       return;
     }
 
@@ -517,12 +905,14 @@
       const durText = s.duration_sec >= 60
         ? `${Math.floor(s.duration_sec / 60)}분 ${s.duration_sec % 60}초`
         : `${s.duration_sec}초`;
+      const checked = state.selectedSessionIds.has(s.id) ? "checked" : "";
       const reclassBtn = s.is_idle
         ? ""
         : `<button type="button" class="btn-secondary btn-sm btn-reclassify" data-app="${esc(s.app_name)}" data-title="${esc(s.work_item)}" data-cat="${esc(s.category)}">분류</button>`;
       const delBtn = `<button type="button" class="btn-danger-ghost btn-sm btn-del-session" data-id="${s.id}">삭제</button>`;
       return `
         <tr>
+          <td><input type="checkbox" class="chk-session-row" data-id="${s.id}" ${checked} aria-label="선택"></td>
           <td class="mono">${esc(s.start_time)} ~ ${esc(s.end_time)}</td>
           <td class="mono">${esc(durText)}</td>
           <td><strong>${esc(s.app_display)}</strong></td>
@@ -532,6 +922,15 @@
         </tr>
       `;
     }).join("");
+
+    $$(".chk-session-row").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const id = Number(chk.dataset.id);
+        if (chk.checked) state.selectedSessionIds.add(id);
+        else state.selectedSessionIds.delete(id);
+        updateBatchBar();
+      });
+    });
 
     $$(".btn-reclassify").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -582,20 +981,49 @@
     }
   });
 
+  // --- Worklog Draft Modal ---
+  async function loadWorklogDraft(fmt = state.worklogFormat) {
+    state.worklogFormat = fmt;
+    $$("[data-wlfmt]").forEach((b) => b.classList.toggle("active", b.dataset.wlfmt === fmt));
+    try {
+      const data = await api(
+        `/api/export/worklog?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}&format=${encodeURIComponent(fmt)}`
+      );
+      $("#worklogModalTitle").textContent = data.title || "업무일지 초안";
+      $("#worklogContent").value = data.content || "";
+      state.worklogFilename = data.filename || "workpulse_worklog.txt";
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   // --- Settings Load & Save ---
   async function loadSettings() {
     const data = await api("/api/settings");
     const s = data.settings;
     state.settings = s;
 
+    // Theme
+    applyTheme(s.ui?.theme || "light");
+
+    // Goals
     $("#goalFocusMin").value = s.goals?.daily_focus_goal_min ?? 240;
     $("#goalCorePct").value = s.goals?.core_ratio_goal_pct ?? 65;
-    const coreWrap = $("#coreCategoryChecks");
-    if (coreWrap) {
-      coreWrap.dataset.populated = "0";
-      populateCoreCategoryChecks();
-    }
+    populateCoreCategoryChecks(true);
 
+    // Nudges
+    const n = s.nudges || {};
+    $("#chkNudgeMorning").checked = Boolean(n.morning_brief_notify ?? true);
+    $("#chkNudgeIdleReturn").checked = Boolean(n.idle_return_enabled ?? true);
+    $("#nudgeIdleMin").value = n.idle_return_min_minutes ?? 15;
+    $("#chkNudgePreMail").checked = Boolean(n.pre_mail_reminder_enabled ?? true);
+    $("#nudgePreMailMin").value = n.pre_mail_reminder_minutes ?? 15;
+    $("#chkNudgeBreak").checked = Boolean(n.break_reminder_enabled ?? true);
+    $("#nudgeBreakMin").value = n.break_interval_minutes ?? 75;
+    $("#chkNudgeFocus").checked = Boolean(n.focus_distraction_enabled ?? true);
+    $("#nudgeFocusSec").value = n.focus_distraction_seconds ?? 60;
+
+    // Profile & Tracking & Privacy
     $("#profName").value = s.profile?.user_name || "";
     $("#profDept").value = s.profile?.department || "";
     $("#trackIdleMin").value = Math.max(1, Math.round((s.tracking?.idle_threshold_sec || 180) / 60));
@@ -604,9 +1032,18 @@
     $("#chkRecordTitles").checked = Boolean(s.tracking?.record_window_titles ?? true);
 
     $("#chkMaskPii").checked = Boolean(s.privacy?.mask_pii_in_titles ?? true);
+    $("#privRetentionDays").value = String(s.privacy?.retention_days ?? 0);
     $("#privApps").value = (s.privacy?.excluded_apps || []).join("\n");
     $("#privKeywords").value = (s.privacy?.excluded_keywords || []).join("\n");
 
+    // AI (Opt-in Ollama)
+    const ai = s.ai || {};
+    $("#chkAiEnabled").checked = Boolean(ai.enabled);
+    $("#aiEndpoint").value = ai.endpoint || "http://127.0.0.1:11434";
+    $("#aiModel").value = ai.model || "";
+    $("#btnRunLocalAi").classList.toggle("hidden", !ai.enabled);
+
+    // Schedule & Mail
     const sc = s.schedule || {};
     $("#schedEnabled").checked = Boolean(sc.enabled);
     $("#schedTime").value = sc.send_time || "17:50";
@@ -635,9 +1072,7 @@
     const p = state.smtpPresets[presetKey] || state.smtpPresets.gmail || {};
     $("#smtpGuideBox").textContent = p.guide || "SMTP 서버 정보를 입력해 주세요.";
     const adv = $("#smtpAdvancedDetails");
-    if (adv) {
-      adv.open = presetKey === "custom";
-    }
+    if (adv) adv.open = presetKey === "custom";
     if (overwriteFields && presetKey !== "custom") {
       $("#mailHost").value = p.smtp_host || "";
       $("#mailPort").value = p.smtp_port || 587;
@@ -719,6 +1154,7 @@
     }
   }
 
+  // --- Custom Rules, Custom Categories & Project Tags ---
   async function loadRules() {
     try {
       const data = await api("/api/rules");
@@ -751,11 +1187,68 @@
     }
   }
 
+  async function loadTagsConfig() {
+    try {
+      const data = await api("/api/tags");
+      state.tags = data.tags || [];
+      const wrap = $("#tagsConfigList");
+      if (!state.tags.length) {
+        wrap.innerHTML = '<div class="empty-state">등록된 #프로젝트 태그가 없습니다. 예: #2026예산 + 키워드 "예산"</div>';
+        return;
+      }
+      wrap.innerHTML = state.tags.map((t) => `
+        <div class="rule-item">
+          <div>
+            <span class="cat-chip"><span class="cat-dot" style="background:${esc(t.color)}"></span>#${esc(t.tag_name)}</span>
+            <span class="muted" style="margin-left:6px;font-size:12px;">${t.match_type === "app" ? "프로그램" : "창 키워드"}:</span>
+            <strong class="mono" style="margin-left:4px;">${esc(t.pattern)}</strong>
+          </div>
+          <button type="button" class="btn-danger-ghost btn-sm btn-del-tag" data-id="${t.id}">삭제</button>
+        </div>
+      `).join("");
+
+      $$(".btn-del-tag").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api(`/api/tags/${btn.dataset.id}`, { method: "DELETE" });
+          showToast("프로젝트 태그를 삭제했습니다.");
+          loadTagsConfig();
+          loadReport();
+        });
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function renderCustomCategoriesList() {
+    const wrap = $("#customCategoriesList");
+    if (!wrap) return;
+    const customs = (state.categories || []).filter((c) => c.is_custom);
+    if (!customs.length) {
+      wrap.innerHTML = '<div class="empty-state">추가한 사용자 정의 카테고리가 아직 없습니다.</div>';
+      return;
+    }
+    wrap.innerHTML = customs.map((c) => `
+      <div class="rule-item">
+        <div>
+          <span class="cat-chip"><span class="cat-dot" style="background:${esc(c.color)}"></span>${esc(c.id)}</span>
+          ${c.desc ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(c.desc)}</span>` : ""}
+        </div>
+        <button type="button" class="btn-danger-ghost btn-sm btn-del-cat" data-name="${esc(c.id)}">삭제</button>
+      </div>
+    `).join("");
+
+    $$(".btn-del-cat").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/categories/${encodeURIComponent(btn.dataset.name)}`, { method: "DELETE" });
+        showToast("사용자 정의 카테고리를 삭제했습니다.");
+        await refreshStatus();
+      });
+    });
+  }
+
   function splitList(text) {
-    return (text || "")
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    return (text || "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
   }
 
   // --- Event Wiring ---
@@ -771,6 +1264,19 @@
 
   $("#btnRailUpdate").addEventListener("click", () => switchView("settings", "updates"));
 
+  // Theme toggles
+  $("#btnThemeToggle").addEventListener("click", () => {
+    const cur = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    saveThemePref(cur);
+  });
+  $$("[data-theme-opt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveThemePref(btn.dataset.themeOpt);
+      showToast("화면 테마를 변경했습니다.");
+    });
+  });
+
+  // Scope & Date navigation
   $$(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.scope = btn.dataset.scope;
@@ -799,10 +1305,69 @@
     if (state.today) setDateAndReload(state.today);
   });
 
+  // Monthly Navigation
+  $("#btnPrevMonth").addEventListener("click", () => {
+    if (state.month) {
+      state.month = shiftMonth(state.month, -1);
+      loadMonthly();
+    }
+  });
+  $("#btnNextMonth").addEventListener("click", () => {
+    if (state.month) {
+      state.month = shiftMonth(state.month, 1);
+      loadMonthly();
+    }
+  });
+  $("#btnThisMonth").addEventListener("click", () => {
+    if (state.today) {
+      state.month = state.today.slice(0, 7);
+      loadMonthly();
+    }
+  });
+  $("#btnJumpToDay").addEventListener("click", (e) => {
+    const d = e.currentTarget.dataset.date;
+    if (!d) return;
+    state.scope = "daily";
+    $$(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "daily"));
+    setDateAndReload(d);
+    switchView("overview");
+  });
+
+  // Worklog Draft Modal
+  $("#btnOpenWorklog").addEventListener("click", async () => {
+    $("#worklogModal").classList.remove("hidden");
+    await loadWorklogDraft(state.worklogFormat);
+  });
+  $$("[data-wlfmt]").forEach((btn) => {
+    btn.addEventListener("click", () => loadWorklogDraft(btn.dataset.wlfmt));
+  });
+  $("#btnWorklogClose").addEventListener("click", () => $("#worklogModal").classList.add("hidden"));
+  $("#btnWorklogCopy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#worklogContent").value);
+      showToast("업무일지 초안을 클립보드에 복사했습니다.");
+    } catch {
+      $("#worklogContent").select();
+      document.execCommand("copy");
+      showToast("업무일지 초안을 복사했습니다.");
+    }
+  });
+  $("#btnWorklogDownload").addEventListener("click", () => {
+    const blob = new Blob([$("#worklogContent").value], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = state.worklogFilename;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+  $("#btnWorklogPrint").addEventListener("click", () => window.print());
+
   $("#btnExportCsv").addEventListener("click", () => {
     window.location.href = `/api/export/csv?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`;
   });
 
+  // Tracking Toggle & Timed Pause
   $("#btnToggleTracking").addEventListener("click", async () => {
     try {
       const res = await api("/api/tracking/toggle", {
@@ -817,16 +1382,189 @@
     }
   });
 
-  // Reflection & 1-click offline presets
-  $$(".mood-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const m = Number(btn.dataset.mood);
-      state.reflection.mood = state.reflection.mood === m ? 0 : m;
-      $$(".mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+  $$("[data-pause-min]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mins = Number(btn.dataset.pauseMin) || 30;
+      try {
+        const res = await api("/api/tracking/toggle", {
+          method: "POST",
+          body: JSON.stringify({ paused: true, duration_min: mins }),
+        });
+        state.paused = res.paused;
+        renderLive(res.live, res.paused);
+        showToast(`${mins}분 동안 기록을 멈췄습니다. 시간이 지나면 자동 재개됩니다.`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
   });
 
-  $$(".quick-chip").forEach((btn) => {
+  // Focus Session Controls
+  async function startFocus(minutes, label = "") {
+    try {
+      const res = await api("/api/focus/start", {
+        method: "POST",
+        body: JSON.stringify({ minutes, label }),
+      });
+      state.focus = res.focus;
+      renderFocusWidget(res.focus);
+      showToast(`${minutes}분 집중 세션을 시작했어요!`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  $$("[data-focus-min]").forEach((btn) => {
+    btn.addEventListener("click", () => startFocus(Number(btn.dataset.focusMin) || 25));
+  });
+  $("#btnOpenFocusCustom").addEventListener("click", () => $("#focusModal").classList.remove("hidden"));
+  $("#btnFocusModalCancel").addEventListener("click", () => $("#focusModal").classList.add("hidden"));
+  $("#btnFocusModalStart").addEventListener("click", async () => {
+    const mins = Math.max(5, Math.min(180, Number($("#focusMinutesInput").value) || 25));
+    const lbl = $("#focusLabelInput").value.trim();
+    $("#focusModal").classList.add("hidden");
+    await startFocus(mins, lbl);
+  });
+  $("#btnStopFocus").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/focus/stop", { method: "POST", body: JSON.stringify({ completed: false }) });
+      state.focus = res.focus;
+      renderFocusWidget(res.focus);
+      showToast("집중 세션을 마쳤습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Morning Brief Checkbox
+  $("#chkMorningBriefDone").addEventListener("change", async (e) => {
+    if (!state.morningBrief) return;
+    const done = e.target.checked;
+    try {
+      await api(`/api/reflection/${encodeURIComponent(state.morningBrief.source_date)}/next-action-done`, {
+        method: "POST",
+        body: JSON.stringify({ done }),
+      });
+      state.morningBrief.done = done;
+      e.target.closest(".morning-check").classList.toggle("done", done);
+      showToast(done ? "오늘 첫 할 일을 완료 체크했어요!" : "완료 체크를 해제했습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Idle Return Prompt Actions
+  async function convertIdleReturn(kind, title = "") {
+    if (!state.activeIdleReturn) return;
+    try {
+      await api(`/api/idle-return/${encodeURIComponent(state.activeIdleReturn.id)}/convert`, {
+        method: "POST",
+        body: JSON.stringify({ kind, title, minutes: state.activeIdleReturn.minutes }),
+      });
+      $("#idleCustomTitle").value = "";
+      showToast(`오프라인 업무(${kind} ${state.activeIdleReturn.minutes}분)로 바로 반영했어요.`);
+      await refreshStatus();
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  $$(".btn-idle-quick").forEach((btn) => {
+    btn.addEventListener("click", () => convertIdleReturn(btn.dataset.kind, `${btn.dataset.kind}`));
+  });
+  $("#btnIdleConvertCustom").addEventListener("click", () => {
+    const t = $("#idleCustomTitle").value.trim() || "오프라인 업무";
+    convertIdleReturn("오프라인 업무", t);
+  });
+  $("#btnIdleDismiss").addEventListener("click", async () => {
+    if (!state.activeIdleReturn) return;
+    await api(`/api/idle-return/${encodeURIComponent(state.activeIdleReturn.id)}/dismiss`, { method: "POST" });
+    await refreshStatus();
+  });
+
+  // Break Alert & Pre-mail Reflection Reminder
+  $("#btnAckBreak").addEventListener("click", async () => {
+    await api("/api/wellness/ack-break", { method: "POST" });
+    showToast("잠깐의 휴식이 집중력을 지켜줍니다!");
+    await refreshStatus();
+  });
+  $("#btnJumpToReflection").addEventListener("click", () => {
+    switchView("overview");
+    $("#reflectionCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => $("#refDoneWell")?.focus(), 350);
+  });
+  $("#btnDismissReminder").addEventListener("click", async () => {
+    await api("/api/nudges/dismiss-reminder", { method: "POST" });
+    $("#reflectionReminderBanner").classList.add("hidden");
+  });
+
+  // Local AI Review Trigger
+  $("#btnRunLocalAi").addEventListener("click", async () => {
+    const btn = $("#btnRunLocalAi");
+    btn.disabled = true;
+    btn.textContent = "로컬 AI 분석 중…";
+    try {
+      const res = await api("/api/ai/review", {
+        method: "POST",
+        body: JSON.stringify({ date: state.date, scope: state.scope }),
+      });
+      $("#aiReviewBox").classList.remove("hidden");
+      $("#aiReviewModel").textContent = `${res.model} · ${res.generated_at.slice(11, 16)}`;
+      $("#aiReviewBody").textContent = res.review;
+      showToast("로컬 Ollama 심층 회고 요약을 생성했습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "로컬 AI 심층 회고";
+    }
+  });
+
+  // Reflection & 1-click offline presets
+  $$("#moodRow .mood-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = Number(btn.dataset.mood);
+      state.reflection.mood = state.reflection.mood === m ? 0 : m;
+      $$("#moodRow .mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+    });
+  });
+
+  // Calendar inline diary mood & save
+  $$("#calMoodRow .cal-mood-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = Number(btn.dataset.calMood);
+      state.calDiaryMood = state.calDiaryMood === m ? 0 : m;
+      $$("#calMoodRow .cal-mood-btn").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.calMood) === state.calDiaryMood);
+      });
+    });
+  });
+
+  $("#btnCalSaveDiary").addEventListener("click", async () => {
+    const d = state.selectedMonthDayObj;
+    if (!d) return;
+    try {
+      await api(`/api/reflection/${encodeURIComponent(d.date_str)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          mood: state.calDiaryMood,
+          done_well: $("#calDoneWell").value.trim(),
+          tomorrow_first: $("#calTomorrowFirst").value.trim(),
+          offline_activities: d.offline_activities || [],
+        }),
+      });
+      showToast(`${d.date_str} 일기·회고를 저장했습니다.`);
+      await loadMonthly();
+      if (state.date === d.date_str) {
+        await loadReport();
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $$(".quick-chip[data-min]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.reflection.offline_activities.push({
         kind: btn.dataset.kind,
@@ -854,6 +1592,7 @@
     saveReflectionNow().catch((err) => showToast(err.message, true));
   });
 
+  // Mail actions
   async function triggerSendNow(scope) {
     try {
       showToast("하루 회고 메일을 보내고 있습니다…");
@@ -874,7 +1613,6 @@
     await saveMailSettings();
     await triggerSendNow($("#schedScope").value);
   });
-
   $("#btnTestMail").addEventListener("click", async () => {
     try {
       await saveMailSettings();
@@ -887,25 +1625,66 @@
       loadMailLogs();
     }
   });
-
-  $("#btnSaveMail").addEventListener("click", () => {
-    saveMailSettings().catch((err) => showToast(err.message, true));
-  });
-
-  $$(".preset-btn").forEach((btn) => {
-    btn.addEventListener("click", () => selectSmtpPreset(btn.dataset.preset, true));
-  });
-
-  $$(".day-pill").forEach((btn) => {
-    btn.addEventListener("click", () => btn.classList.toggle("active"));
-  });
-
+  $("#btnSaveMail").addEventListener("click", () => saveMailSettings().catch((err) => showToast(err.message, true)));
+  $$(".preset-btn").forEach((btn) => btn.addEventListener("click", () => selectSmtpPreset(btn.dataset.preset, true)));
+  $$(".day-pill").forEach((btn) => btn.addEventListener("click", () => btn.classList.toggle("active")));
   $("#schedScope").addEventListener("change", () => loadEmailPreview());
   $("#btnRefreshPreview").addEventListener("click", () => loadEmailPreview());
 
+  // Timeline filters & batch actions
   $("#timelineSearch").addEventListener("input", () => renderTimeline(state.report?.timeline || []));
   $("#timelineCatFilter").addEventListener("change", () => renderTimeline(state.report?.timeline || []));
   $("#chkShowIdle").addEventListener("change", () => renderTimeline(state.report?.timeline || []));
+
+  $("#chkTimelineAll").addEventListener("change", (e) => {
+    const checked = e.target.checked;
+    $$(".chk-session-row").forEach((chk) => {
+      chk.checked = checked;
+      const id = Number(chk.dataset.id);
+      if (checked) state.selectedSessionIds.add(id);
+      else state.selectedSessionIds.delete(id);
+    });
+    updateBatchBar();
+  });
+
+  $("#btnBatchClearSel").addEventListener("click", () => {
+    state.selectedSessionIds.clear();
+    $$(".chk-session-row").forEach((c) => (c.checked = false));
+    $("#chkTimelineAll").checked = false;
+    updateBatchBar();
+  });
+
+  $("#btnBatchReclassify").addEventListener("click", async () => {
+    const ids = Array.from(state.selectedSessionIds);
+    const category = $("#batchCategorySelect").value;
+    if (!ids.length || !category) return;
+    try {
+      const res = await api("/api/sessions/batch-category", {
+        method: "POST",
+        body: JSON.stringify({ ids, category }),
+      });
+      showToast(`${res.updated}건의 분류를 「${category}」로 변경했습니다.`);
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnBatchDelete").addEventListener("click", async () => {
+    const ids = Array.from(state.selectedSessionIds);
+    if (!ids.length) return;
+    if (!confirm(`선택한 기록 ${ids.length}건을 삭제할까요?`)) return;
+    try {
+      const res = await api("/api/sessions/batch-delete", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      });
+      showToast(`선택한 기록 ${res.deleted}건을 삭제했습니다.`);
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 
   $("#btnClearDate").addEventListener("click", async () => {
     if (!confirm(`${state.date} 날짜의 PC 기록을 모두 삭제할까요? 되돌릴 수 없습니다.`)) return;
@@ -914,6 +1693,7 @@
     loadReport();
   });
 
+  // Settings Save Handlers
   $("#btnSaveGoals").addEventListener("click", async () => {
     try {
       const coreCats = $$(".chk-core-cat:checked").map((el) => el.value);
@@ -929,6 +1709,30 @@
       });
       showToast("나의 업무 목표를 저장했습니다.");
       await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnSaveNudges").addEventListener("click", async () => {
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          nudges: {
+            morning_brief_notify: $("#chkNudgeMorning").checked,
+            idle_return_enabled: $("#chkNudgeIdleReturn").checked,
+            idle_return_min_minutes: Math.max(5, Number($("#nudgeIdleMin").value) || 15),
+            pre_mail_reminder_enabled: $("#chkNudgePreMail").checked,
+            pre_mail_reminder_minutes: Math.max(5, Number($("#nudgePreMailMin").value) || 15),
+            break_reminder_enabled: $("#chkNudgeBreak").checked,
+            break_interval_minutes: Math.max(20, Number($("#nudgeBreakMin").value) || 75),
+            focus_distraction_enabled: $("#chkNudgeFocus").checked,
+            focus_distraction_seconds: Math.max(15, Number($("#nudgeFocusSec").value) || 60),
+          },
+        }),
+      });
+      showToast("알림 · 웰빙 넛지 설정을 저장했습니다.");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -964,12 +1768,72 @@
           },
           privacy: {
             mask_pii_in_titles: $("#chkMaskPii").checked,
+            retention_days: Number($("#privRetentionDays").value) || 0,
             excluded_apps: splitList($("#privApps").value),
             excluded_keywords: splitList($("#privKeywords").value),
           },
         }),
       });
       showToast(res.autostart_message || "실행 · 개인정보 설정을 저장했습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnPruneNow").addEventListener("click", async () => {
+    const days = Number($("#privRetentionDays").value) || 0;
+    if (days <= 0) {
+      showToast("보관 주기를 90일/180일/365일 중 하나로 선택해 주세요.", true);
+      return;
+    }
+    if (!confirm(`${days}일이 지난 기록의 상세 창 제목을 익명화할까요? (시간·유형 통계는 그대로 유지됩니다)`)) return;
+    try {
+      const res = await api("/api/privacy/prune", {
+        method: "POST",
+        body: JSON.stringify({ retention_days: days }),
+      });
+      showToast(`${res.pruned}건의 오래된 창 제목을 안전하게 정리했습니다.`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Add Tag / Custom Category / Rule
+  $("#btnAddTag").addEventListener("click", async () => {
+    try {
+      await api("/api/tags", {
+        method: "POST",
+        body: JSON.stringify({
+          tag_name: $("#tagNameInput").value,
+          match_type: $("#tagMatchType").value,
+          pattern: $("#tagPatternInput").value,
+          color: $("#tagColorInput").value,
+        }),
+      });
+      $("#tagNameInput").value = "";
+      $("#tagPatternInput").value = "";
+      showToast("프로젝트 #태그 규칙을 추가했습니다.");
+      await loadTagsConfig();
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnAddCustomCat").addEventListener("click", async () => {
+    try {
+      await api("/api/categories", {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("#customCatName").value,
+          description: $("#customCatDesc").value,
+          color: $("#customCatColor").value,
+        }),
+      });
+      $("#customCatName").value = "";
+      $("#customCatDesc").value = "";
+      showToast("새 업무 카테고리를 추가했습니다.");
+      await refreshStatus();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -994,6 +1858,71 @@
     }
   });
 
+  // Backup & Restore
+  $("#btnExportBackup").addEventListener("click", () => {
+    window.location.href = "/api/backup/export?include_secrets=false";
+  });
+
+  $("#inputRestoreBackup").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm(`"${file.name}" 백업 파일로 현재 기록과 설정을 복원할까요? (기존 DB는 .bak으로 자동 보관됩니다)`)) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await api("/api/backup/import", {
+        method: "POST",
+        rawBody: true,
+        headers: { "Content-Type": "application/zip" },
+        body: buf,
+      });
+      showToast(`백업 복원 완료 (${res.available_dates_count}일 기록 확인). 화면을 새로고침합니다.`);
+      await refreshStatus();
+      await loadSettings();
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Local AI (Ollama) Settings
+  $("#btnFetchOllamaModels").addEventListener("click", async () => {
+    try {
+      const ep = $("#aiEndpoint").value.trim() || "http://127.0.0.1:11434";
+      const res = await api(`/api/ai/models?endpoint=${encodeURIComponent(ep)}`);
+      const dl = $("#ollamaModelList");
+      dl.innerHTML = (res.models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
+      if (res.models?.length && !$("#aiModel").value) {
+        $("#aiModel").value = res.models[0];
+      }
+      showToast(`로컬 Ollama 모델 ${res.models?.length || 0}개를 불러왔습니다.`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("#btnSaveAi").addEventListener("click", async () => {
+    try {
+      const enabled = $("#chkAiEnabled").checked;
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          ai: {
+            enabled,
+            provider: "ollama",
+            endpoint: $("#aiEndpoint").value.trim() || "http://127.0.0.1:11434",
+            model: $("#aiModel").value.trim(),
+          },
+        }),
+      });
+      $("#btnRunLocalAi").classList.toggle("hidden", !enabled);
+      showToast("로컬 AI 설정을 저장했습니다.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Updates & Quit
   async function checkUpdatesNow() {
     try {
       $("#updStatusText").textContent = "GitHub 릴리스 확인 중…";
@@ -1040,12 +1969,24 @@
     await loadSettings();
     await loadReport();
     await loadRules();
+    await loadTagsConfig();
+
+    // Focus countdown 1s smooth tick in UI
+    setInterval(() => {
+      if (state.focus?.active && state.focus.remaining_sec > 0) {
+        state.focus.remaining_sec = Math.max(0, state.focus.remaining_sec - 1);
+        state.focus.elapsed_sec = (state.focus.elapsed_sec || 0) + 1;
+        const total = Math.max(1, (state.focus.planned_min || 25) * 60);
+        state.focus.progress_pct = Math.min(100, (state.focus.elapsed_sec / total) * 100);
+        renderFocusWidget(state.focus);
+      }
+    }, 1000);
 
     setInterval(refreshStatus, 3000);
     setInterval(() => {
       if (state.view === "overview" || state.view === "timeline") {
         const activeId = document.activeElement?.id || "";
-        if (!["refDoneWell", "refTomorrowFirst", "offTitle"].includes(activeId)) {
+        if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle"].includes(activeId)) {
           loadReport();
         }
       }

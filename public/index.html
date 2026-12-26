@@ -1,15 +1,25 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>워크펄스 · 내 업무 돌아보기</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='2' y='2' width='32' height='32' rx='9' fill='%232563EB'/%3E%3Cpath d='M8 20H13L16 11L20 25L24 15H28' stroke='%23FFFFFF' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='27' cy='9' r='3' fill='%2334D399'/%3E%3C/svg%3E">
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("workpulse_theme");
+        if (saved === "dark" || (saved === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css?v=__VERSION__">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Calm Light Sidebar -->
+    <!-- Calm Sidebar -->
     <aside class="rail" id="sideRail">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -30,6 +40,10 @@
           <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
           <span>오늘 돌아보기</span>
         </button>
+        <button class="nav-item" data-view="trends" type="button">
+          <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8.5h14M7 2.5v3M13 2.5v3" stroke-linecap="round"/></svg>
+          <span>달력 · 일기록</span>
+        </button>
         <button class="nav-item" data-view="timeline" type="button">
           <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h12M4 10h12M4 14h8" stroke-linecap="round"/></svg>
           <span>내 기록 · 타임라인</span>
@@ -44,8 +58,33 @@
         </button>
       </nav>
 
-      <!-- Compact Live Recording Card -->
+      <!-- Focus Timer & Live Recording Stack -->
       <div class="rail-bottom">
+        <!-- Compact Focus Timer Widget -->
+        <div class="focus-rail-card" id="focusRailCard">
+          <div class="focus-rail-head">
+            <span class="focus-rail-title">딥워크 집중 타임</span>
+            <span class="focus-rail-badge mono" id="focusTodayCount">오늘 0회</span>
+          </div>
+          <div id="focusIdleControls">
+            <div class="focus-quick-row">
+              <button type="button" class="focus-pill-btn" data-focus-min="25">25분</button>
+              <button type="button" class="focus-pill-btn" data-focus-min="50">50분</button>
+              <button type="button" class="focus-pill-btn" id="btnOpenFocusCustom">직접</button>
+            </div>
+          </div>
+          <div id="focusActiveControls" class="hidden">
+            <div class="focus-active-row">
+              <strong class="focus-countdown mono" id="focusCountdown">25:00</strong>
+              <button type="button" class="btn-link-xs" id="btnStopFocus">종료</button>
+            </div>
+            <div class="focus-active-label" id="focusActiveLabel">집중 세션</div>
+            <div class="mini-progress"><div class="mini-progress-fill focus-fill" id="focusProgressBar" style="width:0%"></div></div>
+            <div class="focus-active-meta" id="focusActiveMeta">방해 0회</div>
+          </div>
+        </div>
+
+        <!-- Compact Live Recording Card -->
         <div class="live-card" id="railLiveBox">
           <div class="live-card-top">
             <span class="pulse-dot" id="railPulseDot"></span>
@@ -53,14 +92,21 @@
             <button class="btn-link-xs" id="btnToggleTracking" type="button">멈추기</button>
           </div>
           <div class="live-card-app" id="railLiveApp">현재 창 확인 중…</div>
+          <div class="timed-pause-row" id="timedPauseRow">
+            <button type="button" class="mini-pause-btn" data-pause-min="30">30분 멈춤</button>
+            <button type="button" class="mini-pause-btn" data-pause-min="60">1시간 멈춤</button>
+          </div>
         </div>
 
         <div class="rail-meta">
           <div class="sched-mini" id="railScheduleInfo">회고 메일: 꺼짐</div>
-          <button class="version-chip" id="btnRailUpdate" type="button">
-            <span id="railVersionText">v__VERSION__</span>
-            <span class="update-dot hidden" id="railUpdateBadge">NEW</span>
-          </button>
+          <div class="rail-meta-right">
+            <button class="theme-icon-btn" id="btnThemeToggle" type="button" title="라이트/다크 모드 전환" aria-label="테마 전환">☾</button>
+            <button class="version-chip" id="btnRailUpdate" type="button">
+              <span id="railVersionText">v__VERSION__</span>
+              <span class="update-dot hidden" id="railUpdateBadge">NEW</span>
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -69,7 +115,7 @@
     <main class="workspace">
       <!-- Clean Top Header -->
       <header class="topbar">
-        <div class="date-nav">
+        <div class="date-nav" id="topbarDateNav">
           <div class="date-stepper">
             <button type="button" class="icon-btn" id="btnPrevDay" title="이전 날짜" aria-label="이전 날짜">‹</button>
             <input type="date" id="datePicker" class="date-input" aria-label="날짜 선택">
@@ -83,6 +129,7 @@
         </div>
 
         <div class="topbar-actions">
+          <button class="btn-secondary btn-sm" id="btnOpenWorklog" type="button">업무일지 초안</button>
           <button class="btn-secondary btn-sm" id="btnExportCsv" type="button">CSV 내보내기</button>
           <button class="btn-primary btn-sm" id="btnQuickSendMail" type="button">내 메일로 지금 받기</button>
         </div>
@@ -97,6 +144,62 @@
         <div class="update-banner-actions">
           <button class="btn-primary btn-sm" id="btnBannerInstall" type="button">지금 업데이트</button>
           <a class="btn-secondary btn-sm" id="linkBannerRelease" href="#" target="_blank" rel="noopener">변경 내역</a>
+        </div>
+      </div>
+
+      <!-- Contextual Nudge Banners (Morning Brief / Idle Return / Break / Pre-Mail Reminder) -->
+      <div class="nudge-stack" id="nudgeStack">
+        <!-- Morning Brief -->
+        <div class="nudge-card morning hidden" id="morningBriefBanner">
+          <label class="morning-check">
+            <input type="checkbox" id="chkMorningBriefDone">
+            <span class="morning-body">
+              <span class="nudge-tag" id="morningBriefDateTag">어제의 내가 남긴 오늘 첫 할 일</span>
+              <strong class="morning-text" id="morningBriefText"></strong>
+            </span>
+          </label>
+        </div>
+
+        <!-- Idle Return Prompt -->
+        <div class="nudge-card idle-return hidden" id="idleReturnBanner">
+          <div class="nudge-main">
+            <span class="nudge-tag">자리 비움 복귀 감지</span>
+            <strong id="idleReturnTitle">자리 비움 시간이 있었어요. 오프라인 업무였나요?</strong>
+            <div class="idle-return-actions">
+              <button type="button" class="quick-chip btn-idle-quick" data-kind="회의">+ 회의</button>
+              <button type="button" class="quick-chip btn-idle-quick" data-kind="방문·대면상담">+ 대면상담</button>
+              <button type="button" class="quick-chip btn-idle-quick" data-kind="전화·조율">+ 전화조율</button>
+              <button type="button" class="quick-chip btn-idle-quick" data-kind="교육·외근">+ 외근</button>
+              <input type="text" id="idleCustomTitle" class="text-input input-xs" placeholder="직접 입력 (예: 기관 방문)">
+              <button type="button" class="btn-primary btn-sm" id="btnIdleConvertCustom">추가</button>
+              <button type="button" class="btn-secondary btn-sm" id="btnIdleDismiss">휴식이었어요</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Eye / Stretch Break Alert -->
+        <div class="nudge-card wellness hidden" id="breakAlertBanner">
+          <div class="nudge-inline">
+            <div>
+              <span class="nudge-tag">눈 건강 · 스트레칭 알림</span>
+              <strong id="breakAlertText"></strong>
+            </div>
+            <button type="button" class="btn-secondary btn-sm" id="btnAckBreak">휴식 완료</button>
+          </div>
+        </div>
+
+        <!-- Pre-mail Reflection Reminder -->
+        <div class="nudge-card reminder hidden" id="reflectionReminderBanner">
+          <div class="nudge-inline">
+            <div>
+              <span class="nudge-tag">회고 메일 발송 전 알림</span>
+              <strong id="reflectionReminderText"></strong>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn-primary btn-sm" id="btnJumpToReflection">10초 회고 적기</button>
+              <button type="button" class="btn-secondary btn-sm" id="btnDismissReminder">닫기</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -173,8 +276,16 @@
                 <h2>오늘의 점검 포인트</h2>
                 <p class="card-sub">내 흐름을 바탕으로 정리한 코칭 팁</p>
               </div>
+              <button type="button" class="btn-secondary btn-sm hidden" id="btnRunLocalAi">로컬 AI 심층 회고</button>
             </div>
             <ul class="coaching-list" id="coachingList"></ul>
+            <div class="ai-review-box hidden" id="aiReviewBox">
+              <div class="ai-review-head">
+                <span class="nudge-tag">로컬 AI 코칭 요약</span>
+                <span class="card-sub mono" id="aiReviewModel"></span>
+              </div>
+              <div class="ai-review-body" id="aiReviewBody"></div>
+            </div>
             <div class="focus-mini-head">가장 몰입한 구간</div>
             <div class="focus-list" id="focusBlockList"></div>
           </article>
@@ -186,10 +297,11 @@
             <div class="card-head">
               <div>
                 <h2>어디에 시간을 썼나요?</h2>
-                <p class="card-sub">탭을 눌러 유형·프로그램·문서 단위로 살펴보세요.</p>
+                <p class="card-sub">유형·#프로젝트·프로그램·문서 단위로 살펴보세요.</p>
               </div>
               <div class="pill-tabs" role="tablist" aria-label="분석 보기 전환">
                 <button type="button" class="pill-tab active" data-bktab="categories">업무 유형</button>
+                <button type="button" class="pill-tab" data-bktab="tags">#프로젝트</button>
                 <button type="button" class="pill-tab" data-bktab="programs">프로그램</button>
                 <button type="button" class="pill-tab" data-bktab="works">주요 작업</button>
               </div>
@@ -197,6 +309,9 @@
 
             <div class="bk-panel active" id="bk-categories">
               <div class="bar-list" id="categoryList"></div>
+            </div>
+            <div class="bk-panel" id="bk-tags">
+              <div class="bar-list" id="tagList"></div>
             </div>
             <div class="bk-panel" id="bk-programs">
               <div class="bar-list" id="programList"></div>
@@ -219,11 +334,11 @@
           </article>
 
           <!-- Compact Inviting Self-Reflection & 1-Click Offline Card -->
-          <article class="card reflection-card">
+          <article class="card reflection-card" id="reflectionCard">
             <div class="card-head">
               <div>
                 <h2>오늘의 셀프 회고</h2>
-                <p class="card-sub">10초 메모와 PC 밖 업무가 내 메일 정리본에 함께 담깁니다.</p>
+                <p class="card-sub">10초 메모와 PC 밖 업무가 내 메일·업무일지에 함께 담깁니다.</p>
               </div>
               <span class="saved-stamp" id="refSavedStamp"></span>
             </div>
@@ -281,13 +396,148 @@
         </div>
       </section>
 
-      <!-- VIEW 2: TIMELINE -->
+      <!-- VIEW 2: CALENDAR & DAILY LOGS (달력 · 일기록) -->
+      <section class="view" id="view-trends">
+        <article class="card summary-card">
+          <div class="card-head">
+            <div>
+              <h2 id="monthTitleLabel">달력별 내 일기록</h2>
+              <p class="card-sub">날짜를 누르면 그날의 주요 업무 기록, 오프라인 활동, 일기·회고를 바로 확인하고 남길 수 있습니다.</p>
+            </div>
+            <div class="month-nav">
+              <button type="button" class="icon-btn" id="btnPrevMonth" aria-label="이전 달">‹</button>
+              <strong class="mono" id="monthLabelChip">-</strong>
+              <button type="button" class="icon-btn" id="btnNextMonth" aria-label="다음 달">›</button>
+              <button type="button" class="btn-soft-sm" id="btnThisMonth">이번 달</button>
+            </div>
+          </div>
+
+          <div class="kpi-strip">
+            <div class="kpi-cell">
+              <div class="kpi-head"><span class="kpi-label">이번 달 총 업무</span></div>
+              <div class="kpi-num accent mono" id="mKpiTotal">-</div>
+              <div class="kpi-foot" id="mKpiDeep">깊은 집중 -</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-head"><span class="kpi-label">목표 달성일</span></div>
+              <div class="kpi-num emerald mono" id="mKpiGoalDays">-</div>
+              <div class="kpi-foot" id="mKpiStreak">최장 연속 -일</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-head"><span class="kpi-label">평균 컨디션 · 만족도</span></div>
+              <div class="kpi-num mono" id="mKpiMood">-</div>
+              <div class="kpi-foot" id="mKpiRefDays">일기·회고 -일</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-head"><span class="kpi-label">집중 세션 완료</span></div>
+              <div class="kpi-num mono" id="mKpiFocusCount">-</div>
+              <div class="kpi-foot" id="mKpiActiveDays">기록된 날 -일</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Main Calendar + Selected Day Record & Diary Panel -->
+        <div class="trends-grid">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>월간 일기록 캘린더</h2>
+                <p class="card-sub">각 날짜의 집중 강도, 컨디션 점수, 일기 메모 여부를 한눈에 살펴보세요.</p>
+              </div>
+              <div class="heat-legend">
+                <span class="card-sub">적음</span>
+                <span class="heat-dot lv0"></span>
+                <span class="heat-dot lv1"></span>
+                <span class="heat-dot lv2"></span>
+                <span class="heat-dot lv3"></span>
+                <span class="heat-dot lv4"></span>
+                <span class="card-sub">목표달성</span>
+              </div>
+            </div>
+
+            <div class="cal-weekdays">
+              <span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span><span>일</span>
+            </div>
+            <div class="cal-grid" id="monthCalendarGrid"></div>
+          </article>
+
+          <!-- Selected Day Full Log & Diary Panel -->
+          <article class="card cal-detail-card" id="calDetailCard">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow-row">
+                  <span class="inspector-time mono" id="mInspDate">날짜 선택</span>
+                  <span class="card-sub mono" id="mInspHours"></span>
+                </div>
+                <h2 style="margin-top:6px;" id="mDetailTitle">달력에서 날짜를 선택하세요</h2>
+              </div>
+              <button type="button" class="btn-secondary btn-sm hidden" id="btnJumpToDay">상세 대시보드 →</button>
+            </div>
+
+            <div class="cal-stat-pills" id="mDetailStats"></div>
+
+            <div class="cal-section">
+              <div class="cal-section-head">그날의 주요 업무 기록</div>
+              <div class="cal-cat-chips" id="mDetailCats"></div>
+              <div class="cal-work-list" id="mDetailWorks"></div>
+              <div class="cal-offline-list" id="mDetailOffline"></div>
+            </div>
+
+            <div class="cal-section cal-diary-box">
+              <div class="cal-section-head">그날의 일기 · 셀프 회고</div>
+              <div class="mood-row" id="calMoodRow" style="margin-bottom:10px;">
+                <button type="button" class="mood-btn cal-mood-btn" data-cal-mood="1">1 지침</button>
+                <button type="button" class="mood-btn cal-mood-btn" data-cal-mood="2">2 버거움</button>
+                <button type="button" class="mood-btn cal-mood-btn" data-cal-mood="3">3 무난</button>
+                <button type="button" class="mood-btn cal-mood-btn" data-cal-mood="4">4 만족</button>
+                <button type="button" class="mood-btn cal-mood-btn" data-cal-mood="5">5 최고</button>
+              </div>
+              <div class="field" style="margin-bottom:8px;">
+                <label for="calDoneWell">오늘의 일기 · 잘한 점</label>
+                <textarea id="calDoneWell" class="textarea-input" rows="3" placeholder="이 날짜의 기억이나 업무 소감을 자유롭게 기록하세요."></textarea>
+              </div>
+              <div class="field" style="margin-bottom:10px;">
+                <label for="calTomorrowFirst">다음 날 먼저 할 일</label>
+                <input type="text" id="calTomorrowFirst" class="text-input" placeholder="다음 출근 후 가장 먼저 챙길 일">
+              </div>
+              <div class="ref-footer">
+                <button type="button" class="btn-primary btn-sm" id="btnCalSaveDiary">이 날짜 일기 저장</button>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Bottom Row: Weekly Flow + Correlation Insights -->
+        <div class="trends-bottom">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>주차별 집중 흐름</h2>
+                <p class="card-sub">주차별 총 업무 시간과 핵심 업무 비중 변화</p>
+              </div>
+            </div>
+            <div class="bar-list" id="weeklyTrendBars"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>컨디션 · 몰입 상관 인사이트</h2>
+                <p class="card-sub">내 월간 데이터에서 발견된 리듬 패턴</p>
+              </div>
+            </div>
+            <ul class="coaching-list" id="monthInsightsList"></ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 3: TIMELINE -->
       <section class="view" id="view-timeline">
         <article class="card">
           <div class="card-head">
             <div>
               <h2>내 작업 기록 타임라인</h2>
-              <p class="card-sub">모든 기록은 내 PC에만 보관되며, 남기고 싶지 않은 항목은 언제든 한 줄씩 삭제할 수 있습니다.</p>
+              <p class="card-sub">모든 기록은 내 PC에만 보관되며, 여러 줄을 선택해 일괄 분류하거나 삭제할 수 있습니다.</p>
             </div>
             <div class="timeline-actions">
               <input type="search" id="timelineSearch" class="text-input" placeholder="프로그램·문서명 검색…">
@@ -302,16 +552,28 @@
             </div>
           </div>
 
+          <!-- Contextual Batch Toolbar -->
+          <div class="batch-bar hidden" id="timelineBatchBar">
+            <strong id="batchCountLabel">0건 선택됨</strong>
+            <div class="batch-controls">
+              <select id="batchCategorySelect" class="select-input"></select>
+              <button type="button" class="btn-secondary btn-sm" id="btnBatchReclassify">선택 분류 변경</button>
+              <button type="button" class="btn-danger-ghost btn-sm" id="btnBatchDelete">선택 삭제</button>
+              <button type="button" class="btn-link-xs" id="btnBatchClearSel">선택 해제</button>
+            </div>
+          </div>
+
           <div class="work-table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
+                  <th style="width:34px"><input type="checkbox" id="chkTimelineAll" aria-label="전체 선택"></th>
                   <th style="width:140px">시간대</th>
                   <th style="width:92px">소요</th>
                   <th style="width:140px">프로그램</th>
                   <th style="width:135px">업무 분류</th>
                   <th>작업 내용 (창 제목)</th>
-                  <th style="width:160px">관리</th>
+                  <th style="width:148px">관리</th>
                 </tr>
               </thead>
               <tbody id="timelineBody"></tbody>
@@ -320,7 +582,7 @@
         </article>
       </section>
 
-      <!-- VIEW 3: MAIL & SCHEDULE -->
+      <!-- VIEW 4: MAIL & SCHEDULE -->
       <section class="view" id="view-mail">
         <div class="mail-layout">
           <div class="mail-forms">
@@ -483,23 +745,23 @@
         </div>
       </section>
 
-      <!-- VIEW 4: SETTINGS (Calm Single-Column with Sub-tabs) -->
+      <!-- VIEW 5: SETTINGS (Calm Single-Column with Sub-tabs) -->
       <section class="view" id="view-settings">
         <div class="settings-shell">
           <div class="settings-header">
             <div>
               <h1 class="settings-title">목표 · 환경설정</h1>
-              <p class="card-sub">나의 업무 목표, 개인정보 보호, 자동 분류, 업데이트를 한곳에서 차분하게 관리합니다.</p>
+              <p class="card-sub">업무 목표, 웰빙 알림, 프라이버시, 분류·태그, 백업과 로컬 AI를 차분하게 관리합니다.</p>
             </div>
             <div class="pill-tabs" role="tablist" aria-label="설정 분류">
-              <button type="button" class="pill-tab active" data-stab="goals">업무 목표</button>
+              <button type="button" class="pill-tab active" data-stab="goals">목표 · 알림</button>
               <button type="button" class="pill-tab" data-stab="privacy">실행 · 개인정보</button>
-              <button type="button" class="pill-tab" data-stab="rules">자동 분류 규칙</button>
-              <button type="button" class="pill-tab" data-stab="updates">업데이트 · 정보</button>
+              <button type="button" class="pill-tab" data-stab="rules">분류 · #태그</button>
+              <button type="button" class="pill-tab" data-stab="updates">백업 · AI · 정보</button>
             </div>
           </div>
 
-          <!-- Sub-tab 1: Goals -->
+          <!-- Sub-tab 1: Goals & Nudges -->
           <div class="stab-panel active" id="stab-goals">
             <article class="card">
               <div class="card-head">
@@ -530,7 +792,67 @@
             <article class="card" style="margin-top:16px;">
               <div class="card-head">
                 <div>
-                  <h2>회고 메일에 표시할 내 정보</h2>
+                  <h2>하루 루프 · 웰빙 넛지 알림</h2>
+                  <p class="card-sub">부담스럽지 않게 아침 시작, 오프라인 복귀, 눈 휴식, 집중 복귀를 챙겨드립니다.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field full">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgeMorning" checked>
+                    <span>아침 첫 활동 시 어제 적어둔 '내일 먼저 할 일' 알림 표시</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgeIdleReturn" checked>
+                    <span>자리 비움 복귀 시 오프라인 업무 제안</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="nudgeIdleMin">제안 기준 시간 (분 이상 자리 비움)</label>
+                  <input type="number" id="nudgeIdleMin" class="text-input mono" min="5" max="180" value="15">
+                </div>
+                <div class="field">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgePreMail" checked>
+                    <span>예약 메일 전 10초 회고 리마인더</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="nudgePreMailMin">발송 몇 분 전에 알림</label>
+                  <input type="number" id="nudgePreMailMin" class="text-input mono" min="5" max="60" value="15">
+                </div>
+                <div class="field">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgeBreak" checked>
+                    <span>연속 작업 시 눈 휴식 · 스트레칭 알림</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="nudgeBreakMin">연속 작업 알림 간격 (분)</label>
+                  <input type="number" id="nudgeBreakMin" class="text-input mono" min="20" max="180" value="75">
+                </div>
+                <div class="field">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgeFocus" checked>
+                    <span>집중 세션 중 비핵심 창 방해 넛지</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="nudgeFocusSec">비핵심 창 허용 시간 (초)</label>
+                  <input type="number" id="nudgeFocusSec" class="text-input mono" min="15" max="300" value="60">
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn-primary" id="btnSaveNudges">알림 · 웰빙 설정 저장</button>
+              </div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
+              <div class="card-head">
+                <div>
+                  <h2>회고 메일 · 업무일지에 표시할 내 정보</h2>
                   <p class="card-sub">비워 두셔도 무방합니다.</p>
                 </div>
               </div>
@@ -590,6 +912,18 @@
                   </label>
                 </div>
                 <div class="field">
+                  <label for="privRetentionDays">상세 창 제목 보관 주기 (시간 통계는 유지)</label>
+                  <select id="privRetentionDays" class="select-input">
+                    <option value="0">영구 보관</option>
+                    <option value="90">90일 후 창 제목만 익명화</option>
+                    <option value="180">180일 후 창 제목만 익명화</option>
+                    <option value="365">365일 후 창 제목만 익명화</option>
+                  </select>
+                </div>
+                <div class="field" style="justify-content:flex-end;">
+                  <button type="button" class="btn-secondary btn-sm" id="btnPruneNow" style="margin-top:auto;">오래된 창 제목 지금 정리</button>
+                </div>
+                <div class="field">
                   <label for="privApps">기록 제외 프로그램 (줄바꿈 구분)</label>
                   <textarea id="privApps" class="textarea-input mono" rows="4"></textarea>
                 </div>
@@ -604,12 +938,48 @@
             </article>
           </div>
 
-          <!-- Sub-tab 3: Custom Rules -->
+          <!-- Sub-tab 3: Custom Categories, Project Tags & Custom Rules -->
           <div class="stab-panel" id="stab-rules">
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>사용자 정의 업무 분류 규칙</h2>
+                  <h2>프로젝트 #태그 규칙</h2>
+                  <p class="card-sub">문서·엑셀·메일·웹을 넘나드는 특정 사업이나 주제별 투입 시간을 자동으로 묶어 집계합니다.</p>
+                </div>
+              </div>
+              <div class="tag-adder">
+                <input type="text" id="tagNameInput" class="text-input" placeholder="#태그명 (예: 2026예산)">
+                <select id="tagMatchType" class="select-input">
+                  <option value="title">창 키워드</option>
+                  <option value="app">실행파일명</option>
+                </select>
+                <input type="text" id="tagPatternInput" class="text-input" placeholder="매칭 키워드 (예: 예산집행)">
+                <input type="color" id="tagColorInput" class="color-input" value="#4F46E5" aria-label="태그 색상">
+                <button type="button" class="btn-primary btn-sm" id="btnAddTag">태그 추가</button>
+              </div>
+              <div class="rules-list" id="tagsConfigList"></div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
+              <div class="card-head">
+                <div>
+                  <h2>사용자 정의 업무 카테고리</h2>
+                  <p class="card-sub">기본 8개 분류 외에 나만의 업무 유형을 추가할 수 있습니다.</p>
+                </div>
+              </div>
+              <div class="cat-adder">
+                <input type="text" id="customCatName" class="text-input" placeholder="새 카테고리 이름 (예: 민원·상담 관리)">
+                <input type="text" id="customCatDesc" class="text-input" placeholder="간단 설명 (선택)">
+                <input type="color" id="customCatColor" class="color-input" value="#0EA5E9" aria-label="카테고리 색상">
+                <button type="button" class="btn-primary btn-sm" id="btnAddCustomCat">카테고리 추가</button>
+              </div>
+              <div class="rules-list" id="customCategoriesList"></div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
+              <div class="card-head">
+                <div>
+                  <h2>자동 업무 분류 규칙</h2>
                   <p class="card-sub">특정 프로그램이나 창 제목 키워드를 원하는 업무 유형으로 자동 분류합니다.</p>
                 </div>
               </div>
@@ -626,9 +996,65 @@
             </article>
           </div>
 
-          <!-- Sub-tab 4: Updates & Info -->
+          <!-- Sub-tab 4: Theme, Backup/Restore, Local AI & Updates -->
           <div class="stab-panel" id="stab-updates">
             <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>화면 테마 & 데이터 백업 / 복원</h2>
+                  <p class="card-sub">PC 교체 시 모든 활동 기록과 회고를 ZIP 파일 하나로 안전하게 옮길 수 있습니다.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field full">
+                  <label>화면 테마</label>
+                  <div class="pill-tabs" id="themeSelectRow">
+                    <button type="button" class="pill-tab" data-theme-opt="light">라이트 모드</button>
+                    <button type="button" class="pill-tab" data-theme-opt="dark">다크 모드</button>
+                    <button type="button" class="pill-tab" data-theme-opt="system">시스템 설정 따름</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions" style="margin-top:18px;">
+                <button type="button" class="btn-primary" id="btnExportBackup">ZIP 백업 내려받기</button>
+                <label class="btn-secondary" for="inputRestoreBackup" style="cursor:pointer;">ZIP 백업에서 복원</label>
+                <input type="file" id="inputRestoreBackup" accept=".zip" class="hidden">
+                <span class="card-sub">※ 기본 백업에는 메일 비밀번호가 포함되지 않아 안전합니다.</span>
+              </div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
+              <div class="card-head">
+                <div>
+                  <h2>선택형 로컬 AI (Ollama) 심층 회고</h2>
+                  <p class="card-sub">기본은 꺼져 있습니다. 내 PC에 설치된 Ollama로만 통신하며 외부 클라우드로 전송하지 않습니다.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="chkAiEnabled">
+                  <span class="switch-slider"></span>
+                  <span class="switch-label">로컬 AI 켜기</span>
+                </label>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="aiEndpoint">로컬 Ollama 주소</label>
+                  <input type="text" id="aiEndpoint" class="text-input mono" value="http://127.0.0.1:11434">
+                </div>
+                <div class="field">
+                  <label for="aiModel">사용할 모델명</label>
+                  <div class="inline-2" style="grid-template-columns:1fr auto;">
+                    <input type="text" id="aiModel" class="text-input mono" list="ollamaModelList" placeholder="예: llama3.2 또는 qwen2.5">
+                    <datalist id="ollamaModelList"></datalist>
+                    <button type="button" class="btn-secondary btn-sm" id="btnFetchOllamaModels">모델 조회</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn-primary" id="btnSaveAi">로컬 AI 설정 저장</button>
+              </div>
+            </article>
+
+            <article class="card" style="margin-top:16px;">
               <div class="card-head">
                 <div>
                   <h2>GitHub 자동 업데이트 & 앱 정보</h2>
@@ -693,6 +1119,51 @@
       <div class="form-actions" style="justify-content:flex-end;">
         <button type="button" class="btn-secondary" id="btnModalCancel">취소</button>
         <button type="button" class="btn-primary" id="btnModalSave">저장 및 즉시 반영</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Focus Session Modal -->
+  <div class="modal-backdrop hidden" id="focusModal">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="focusModalTitle">
+      <h3 id="focusModalTitle">딥워크 집중 세션 시작</h3>
+      <p class="card-sub">집중할 작업 이름과 시간을 정하면 방해 없이 몰입할 수 있도록 도와드려요.</p>
+      <div class="form-grid" style="margin-top:14px;">
+        <div class="field full">
+          <label for="focusLabelInput">무엇에 집중할까요?</label>
+          <input type="text" id="focusLabelInput" class="text-input" placeholder="예: 2026 사업결과보고서 초안 작성">
+        </div>
+        <div class="field full">
+          <label for="focusMinutesInput">집중 시간 (분)</label>
+          <input type="number" id="focusMinutesInput" class="text-input mono" min="5" max="180" value="35">
+        </div>
+      </div>
+      <div class="form-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn-secondary" id="btnFocusModalCancel">취소</button>
+        <button type="button" class="btn-primary" id="btnFocusModalStart">집중 시작</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Worklog Draft Modal -->
+  <div class="modal-backdrop hidden" id="worklogModal">
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="worklogModalTitle">
+      <div class="card-head" style="margin-bottom:10px;">
+        <div>
+          <h3 id="worklogModalTitle">업무일지 · 보고서 초안</h3>
+          <p class="card-sub" id="worklogModalSub">한글·워드·그룹웨어에 바로 붙여넣거나 파일로 저장할 수 있습니다.</p>
+        </div>
+        <div class="pill-tabs" role="tablist">
+          <button type="button" class="pill-tab active" data-wlfmt="plain">한글·워드 텍스트</button>
+          <button type="button" class="pill-tab" data-wlfmt="markdown">Markdown</button>
+        </div>
+      </div>
+      <textarea id="worklogContent" class="textarea-input worklog-textarea mono" rows="16"></textarea>
+      <div class="form-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn-secondary" id="btnWorklogPrint">인쇄 / PDF</button>
+        <button type="button" class="btn-secondary" id="btnWorklogDownload">파일 저장</button>
+        <button type="button" class="btn-primary" id="btnWorklogCopy">클립보드 복사</button>
+        <button type="button" class="btn-secondary" id="btnWorklogClose">닫기</button>
       </div>
     </div>
   </div>

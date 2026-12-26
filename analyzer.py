@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from collections import defaultdict
 from datetime import datetime
@@ -24,6 +25,32 @@ CATEGORY_META: List[Dict[str, str]] = [
 ]
 
 CATEGORY_COLORS: Dict[str, str] = {c["id"]: c["color"] for c in CATEGORY_META}
+
+
+def get_all_categories(custom_categories: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    merged: List[Dict[str, Any]] = [{**c, "is_custom": False} for c in CATEGORY_META]
+    seen = {c["id"] for c in CATEGORY_META}
+    for cc in custom_categories or []:
+        cid = str(cc.get("id") or cc.get("name") or "").strip()
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        merged.append({
+            "id": cid,
+            "color": str(cc.get("color") or "#2563EB"),
+            "desc": str(cc.get("desc") or cc.get("description") or ""),
+            "is_custom": True,
+        })
+    return merged
+
+
+def get_category_color_map(custom_categories: Optional[List[Dict[str, Any]]] = None) -> Dict[str, str]:
+    cmap = dict(CATEGORY_COLORS)
+    for cc in custom_categories or []:
+        cid = str(cc.get("id") or cc.get("name") or "").strip()
+        if cid:
+            cmap[cid] = str(cc.get("color") or "#2563EB")
+    return cmap
 
 APP_DISPLAY_MAP: Dict[str, Tuple[str, str]] = {
     # 문서·기안
@@ -266,9 +293,14 @@ def analyze_sessions(
     goals: Optional[Dict[str, Any]] = None,
     reflection: Optional[Dict[str, Any]] = None,
     baseline_sessions: Optional[List[Dict[str, Any]]] = None,
+    custom_categories: Optional[List[Dict[str, Any]]] = None,
+    project_tags: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     end_d = end_date or start_date
     is_single_day = start_date == end_d
+    cat_color_map = get_category_color_map(custom_categories)
+    tag_rules = project_tags or []
+
     goals_cfg = goals or {}
     daily_focus_goal_min = max(30, int(goals_cfg.get("daily_focus_goal_min", 240)))
     core_ratio_goal_pct = max(10, min(100, int(goals_cfg.get("core_ratio_goal_pct", 65))))
@@ -313,6 +345,9 @@ def analyze_sessions(
     app_sec: Dict[str, int] = defaultdict(int)
     app_meta: Dict[str, Dict[str, str]] = {}
     item_sec: Dict[Tuple[str, str, str], int] = defaultdict(int)
+    tag_sec: Dict[str, int] = defaultdict(int)
+    tag_items: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    tag_colors: Dict[str, str] = {}
 
     hourly_cat: Dict[int, Dict[str, int]] = {h: defaultdict(int) for h in range(24)}
     hourly_idle: Dict[int, int] = {h: 0 for h in range(24)}
@@ -348,6 +383,8 @@ def analyze_sessions(
         app_name = s["app_name"]
         app_display = s["app_display"] or get_app_display(app_name)
         work_item = s["work_item"] or app_display
+        title_hay = f"{s.get('window_title', '')} {work_item}".lower()
+        app_low = (app_name or "").strip().lower()
 
         switch_key = (app_display, cat)
         if prev_switch_key is not None and switch_key != prev_switch_key:
@@ -365,6 +402,23 @@ def analyze_sessions(
 
         item_sec[(work_item, app_display, cat)] += dur
 
+        # 프로젝트 #태그 매칭 (동일 태그 중복 합산 방지)
+        if tag_rules:
+            matched_tags: set[str] = set()
+            for tr in tag_rules:
+                tname = str(tr.get("tag_name") or "").strip().lstrip("#")
+                pat = str(tr.get("pattern") or "").strip().lower()
+                if not tname or not pat or tname in matched_tags:
+                    continue
+                mtype = tr.get("match_type", "title")
+                hit = (app_low == pat) if mtype == "app" else (pat in title_hay)
+                if hit:
+                    matched_tags.add(tname)
+                    tag_sec[tname] += dur
+                    tag_items[tname][work_item] += dur
+                    if tname not in tag_colors:
+                        tag_colors[tname] = str(tr.get("color") or "#4F46E5")
+
         for h, chunk in hour_slices:
             hourly_cat[h][cat] += chunk
             hourly_items[h][work_item] += chunk
@@ -380,7 +434,24 @@ def analyze_sessions(
             "seconds": sec,
             "duration_text": format_duration_ko(sec),
             "percent": pct,
-            "color": CATEGORY_COLORS.get(cat, "#64748B"),
+            "color": cat_color_map.get(cat, "#64748B"),
+            "top_items": [
+                {"title": t, "seconds": d, "duration_text": format_duration_ko(d)}
+                for t, d in top_sub
+            ],
+        })
+
+    # 프로젝트 #태그 리스트
+    tags: List[Dict[str, Any]] = []
+    for tname, sec in sorted(tag_sec.items(), key=lambda x: x[1], reverse=True):
+        pct = round((sec / total_active_sec) * 100, 1) if total_active_sec > 0 else 0.0
+        top_sub = sorted(tag_items[tname].items(), key=lambda x: x[1], reverse=True)[:3]
+        tags.append({
+            "tag": tname,
+            "color": tag_colors.get(tname, "#4F46E5"),
+            "seconds": sec,
+            "duration_text": format_duration_ko(sec),
+            "percent": pct,
             "top_items": [
                 {"title": t, "seconds": d, "duration_text": format_duration_ko(d)}
                 for t, d in top_sub
@@ -397,7 +468,7 @@ def analyze_sessions(
             "app_display": app_disp,
             "app_name": meta.get("app_name", ""),
             "category": cat,
-            "color": CATEGORY_COLORS.get(cat, "#64748B"),
+            "color": cat_color_map.get(cat, "#64748B"),
             "seconds": sec,
             "duration_text": format_duration_ko(sec),
             "percent": pct,
@@ -411,7 +482,7 @@ def analyze_sessions(
             "work_item": witem,
             "app_display": app_disp,
             "category": cat,
-            "color": CATEGORY_COLORS.get(cat, "#64748B"),
+            "color": cat_color_map.get(cat, "#64748B"),
             "seconds": sec,
             "duration_text": format_duration_ko(sec),
             "percent": pct,
@@ -447,7 +518,7 @@ def analyze_sessions(
             {
                 "category": c,
                 "seconds": sec,
-                "color": CATEGORY_COLORS.get(c, "#64748B"),
+                "color": cat_color_map.get(c, "#64748B"),
                 "percent_of_hour": round(min(100.0, (sec / 3600.0) * 100.0), 1),
             }
             for c, sec in sorted(hourly_cat[h].items(), key=lambda x: x[1], reverse=True)
@@ -462,7 +533,7 @@ def analyze_sessions(
             "switches": h_sw,
             "duration_text": format_duration_ko(h_active) if h_active else "기록 없음",
             "dominant_category": dom_cat,
-            "dominant_color": CATEGORY_COLORS.get(dom_cat or "", "#CBD5E1"),
+            "dominant_color": cat_color_map.get(dom_cat or "", "#CBD5E1"),
             "top_item": top_h_item,
             "segments": segs,
         })
@@ -493,7 +564,7 @@ def analyze_sessions(
             items_d[s["work_item"]] += dur
             cur_block = {
                 "category": cat,
-                "color": CATEGORY_COLORS.get(cat, "#64748B"),
+                "color": cat_color_map.get(cat, "#64748B"),
                 "start_ts": st,
                 "end_ts": et,
                 "seconds": dur,
@@ -661,6 +732,7 @@ def analyze_sessions(
         "goal_check": goal_check,
         "comparison": comparison,
         "categories": categories,
+        "tags": tags,
         "programs": programs,
         "top_work_items": top_work_items,
         "hourly": hourly,
@@ -777,3 +849,414 @@ def _build_self_check_narrative(
         )
 
     return headline, bullets, tips[:3]
+
+
+def build_worklog_draft(
+    analysis: Dict[str, Any],
+    reflection: Optional[Dict[str, Any]],
+    settings: Dict[str, Any],
+    *,
+    scope: str = "daily",
+    fmt: str = "plain",
+) -> Dict[str, Any]:
+    """한글·워드·그룹웨어 붙여넣기용(plain) 또는 Notion/Obsidian용(markdown) 업무일지 초안 생성."""
+    ref = reflection or {}
+    profile = settings.get("profile") or {}
+    who = " · ".join(
+        x for x in [str(profile.get("department") or "").strip(), str(profile.get("user_name") or "").strip()] if x
+    )
+    date_label = (
+        analysis["start_date"]
+        if analysis["start_date"] == analysis["end_date"]
+        else f"{analysis['start_date']} ~ {analysis['end_date']}"
+    )
+    scope_ko = "주간 업무 보고 초안" if scope == "weekly" else "일일 업무일지 초안"
+    gc = analysis.get("goal_check") or {}
+    rhythm = analysis.get("rhythm") or {}
+    is_md = fmt == "markdown"
+
+    lines: List[str] = []
+    if is_md:
+        lines.append(f"# {scope_ko} ({date_label})")
+        if who:
+            lines.append(f"- **작성자**: {who}")
+        lines.append(
+            f"- **총 업무 시간**: {gc.get('total_work_with_offline_text', analysis['total_active_text'])} "
+            f"(PC {analysis['total_active_text']} / 오프라인 {gc.get('offline_total_text', '0분')})"
+        )
+        lines.append(
+            f"- **몰입 리듬**: {rhythm.get('rhythm_grade', '-')} · 깊은 집중 {rhythm.get('deep_work_text', '0분')} · 핵심 업무 비중 {gc.get('core_ratio_pct', 0)}%"
+        )
+    else:
+        lines.append(f"[{scope_ko}] {date_label}")
+        if who:
+            lines.append(f"작성자: {who}")
+        lines.append(
+            f"총 업무 시간: {gc.get('total_work_with_offline_text', analysis['total_active_text'])} "
+            f"(PC {analysis['total_active_text']}, 오프라인 {gc.get('offline_total_text', '0분')})"
+        )
+        lines.append(
+            f"몰입 리듬: {rhythm.get('rhythm_grade', '-')} / 깊은 집중 {rhythm.get('deep_work_text', '0분')} / 핵심 업무 비중 {gc.get('core_ratio_pct', 0)}%"
+        )
+
+    # 1. 업무 유형별 수행 내역
+    lines.append("")
+    lines.append("## 1. 업무 유형별 수행 내역" if is_md else "■ 1. 업무 유형별 수행 내역")
+    if analysis.get("categories"):
+        for c in analysis["categories"]:
+            sub_items = [it["title"] for it in (c.get("top_items") or [])[:3]]
+            if is_md:
+                lines.append(f"- **{c['category']}** — {c['duration_text']} ({c['percent']}%)")
+                for st in sub_items:
+                    lines.append(f"  - {st}")
+            else:
+                lines.append(f"• {c['category']}: {c['duration_text']} ({c['percent']}%)")
+                if sub_items:
+                    lines.append(f"  - 주요 작업: {', '.join(sub_items)}")
+    else:
+        lines.append("- 기록된 PC 업무가 없습니다.")
+
+    # 2. 프로젝트 태그별 요약 (있을 경우)
+    if analysis.get("tags"):
+        lines.append("")
+        lines.append("## 2. 프로젝트별 투입 시간" if is_md else "■ 2. 프로젝트별 투입 시간")
+        for t in analysis["tags"]:
+            bullet = "-" if is_md else "•"
+            sub = ", ".join(it["title"] for it in (t.get("top_items") or [])[:2])
+            tail = f" ({sub})" if sub else ""
+            lines.append(f"{bullet} #{t['tag']}: {t['duration_text']} ({t['percent']}%){tail}")
+
+    # 3. 주요 작업 문서 Top 8
+    sec_idx = 3 if analysis.get("tags") else 2
+    if analysis.get("top_work_items"):
+        lines.append("")
+        lines.append(f"## {sec_idx}. 주요 작업·문서 목록" if is_md else f"■ {sec_idx}. 주요 작업·문서 목록")
+        for idx, w in enumerate(analysis["top_work_items"][:8], 1):
+            if is_md:
+                lines.append(f"{idx}. **{w['work_item']}** (`{w['app_display']}` · {w['category']}) — {w['duration_text']}")
+            else:
+                lines.append(f"  {idx}) {w['work_item']} [{w['app_display']} / {w['duration_text']}]")
+        sec_idx += 1
+
+    # 4. 회의·상담 등 오프라인 업무
+    offline_list = list(ref.get("offline_activities") or [])
+    if offline_list:
+        lines.append("")
+        lines.append(f"## {sec_idx}. 회의·상담·외근 (오프라인 업무)" if is_md else f"■ {sec_idx}. 회의·상담·외근 (오프라인 업무)")
+        for off in offline_list:
+            bullet = "-" if is_md else "•"
+            lines.append(f"{bullet} [{off.get('kind', '업무')}] {off.get('title', '')} ({int(off.get('minutes', 0))}분)")
+        sec_idx += 1
+
+    # 5. 회고 및 차기 계획
+    if ref.get("done_well") or ref.get("tomorrow_first"):
+        lines.append("")
+        lines.append(f"## {sec_idx}. 회고 및 다음 업무 계획" if is_md else f"■ {sec_idx}. 회고 및 다음 업무 계획")
+        if ref.get("done_well"):
+            lines.append(f"- **주요 성과 / 돌아보기**: {ref['done_well']}" if is_md else f"• 주요 성과 / 돌아보기: {ref['done_well']}")
+        if ref.get("tomorrow_first"):
+            lines.append(f"- **다음 우선 추진 사항**: {ref['tomorrow_first']}" if is_md else f"• 다음 우선 추진 사항: {ref['tomorrow_first']}")
+
+    ext = "md" if is_md else "txt"
+    safe_date = date_label.replace(" ~ ", "_")
+    return {
+        "title": f"{scope_ko} ({date_label})",
+        "format": fmt,
+        "filename": f"workpulse_worklog_{safe_date}.{ext}",
+        "content": "\n".join(lines),
+    }
+
+
+def analyze_month(
+    year: int,
+    month: int,
+    sessions: List[Dict[str, Any]],
+    ref_map: Dict[str, Dict[str, Any]],
+    focus_sessions: List[Dict[str, Any]],
+    *,
+    goals: Optional[Dict[str, Any]] = None,
+    custom_categories: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """월간 캘린더 히트맵, 날짜별 일기록(주요 작업·카테고리·회고/일기), 주차별 트렌드, 컨디션-몰입 상관 분석을 생성한다."""
+    goals_cfg = goals or {}
+    cat_color_map = get_category_color_map(custom_categories)
+    daily_goal_min = max(30, int(goals_cfg.get("daily_focus_goal_min", 240)))
+    daily_goal_sec = daily_goal_min * 60
+    core_categories = set(
+        goals_cfg.get("core_categories")
+        or ["문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"]
+    )
+
+    first_weekday, days_in_month = calendar.monthrange(year, month)  # 0=Mon .. 6=Sun
+    by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for s in sessions:
+        if not s.get("is_idle"):
+            by_day[s["date_str"]].append(s)
+
+    focus_by_day: Dict[str, int] = defaultdict(int)
+    for fs in focus_sessions:
+        if fs.get("completed"):
+            focus_by_day[fs["date_str"]] += 1
+
+    days: List[Dict[str, Any]] = []
+    weekly_buckets: Dict[int, Dict[str, Any]] = {}
+    weekday_totals: Dict[int, List[int]] = defaultdict(list)
+
+    total_month_work_sec = 0
+    total_month_deep_sec = 0
+    active_days_count = 0
+    goal_met_days = 0
+    reflection_days = 0
+    mood_values: List[int] = []
+    mood_low_sw: List[int] = []
+    mood_high_sw: List[int] = []
+    deep_high_mood: List[int] = []
+    deep_low_mood: List[int] = []
+    current_streak = 0
+    best_streak = 0
+
+    for day_num in range(1, days_in_month + 1):
+        dstr = f"{year:04d}-{month:02d}-{day_num:02d}"
+        dt = datetime(year, month, day_num)
+        wd = dt.weekday()
+        week_idx = (first_weekday + day_num - 1) // 7 + 1
+
+        day_sessions = by_day.get(dstr, [])
+        active_sec = sum(int(s["duration_sec"]) for s in day_sessions)
+        core_sec = sum(int(s["duration_sec"]) for s in day_sessions if s["category"] in core_categories)
+
+        first_ts = min((float(s["start_ts"]) for s in day_sessions), default=None)
+        last_ts = max((float(s["end_ts"]) for s in day_sessions), default=None)
+
+        # 전환 횟수, 20분+ 딥워크, 날짜별 카테고리/주요 작업 집계
+        switches = 0
+        prev_key = None
+        deep_sec = 0
+        cur_cat = None
+        cur_end = 0.0
+        cur_dur = 0
+        day_cat_sec: Dict[str, int] = defaultdict(int)
+        day_item_sec: Dict[Tuple[str, str, str], int] = defaultdict(int)
+        for s in day_sessions:
+            cat = s["category"] or "파일 정리·기타"
+            app_disp = s["app_display"] or get_app_display(s["app_name"])
+            witem = s["work_item"] or app_disp
+            dur = int(s["duration_sec"])
+
+            day_cat_sec[cat] += dur
+            day_item_sec[(witem, app_disp, cat)] += dur
+
+            k = (app_disp, cat)
+            if prev_key is not None and k != prev_key:
+                switches += 1
+            prev_key = k
+
+            st = float(s["start_ts"])
+            et = float(s["end_ts"])
+            if cur_cat == cat and (st - cur_end) <= 180:
+                cur_end = max(cur_end, et)
+                cur_dur += dur
+            else:
+                if cur_dur >= 1200:
+                    deep_sec += cur_dur
+                cur_cat = cat
+                cur_end = et
+                cur_dur = dur
+        if cur_dur >= 1200:
+            deep_sec += cur_dur
+
+        top_categories = [
+            {
+                "category": c,
+                "color": cat_color_map.get(c, "#64748B"),
+                "seconds": sec,
+                "duration_text": format_duration_ko(sec),
+                "percent": round((sec / active_sec) * 100.0, 1) if active_sec > 0 else 0.0,
+            }
+            for c, sec in sorted(day_cat_sec.items(), key=lambda x: x[1], reverse=True)[:4]
+        ]
+        top_work_items = [
+            {
+                "work_item": wi,
+                "app_display": ad,
+                "category": ct,
+                "color": cat_color_map.get(ct, "#64748B"),
+                "seconds": sec,
+                "duration_text": format_duration_ko(sec),
+            }
+            for (wi, ad, ct), sec in sorted(day_item_sec.items(), key=lambda x: x[1], reverse=True)[:5]
+        ]
+
+        ref = ref_map.get(dstr) or {}
+        offline_list = list(ref.get("offline_activities") or [])
+        offline_min = sum(max(0, int(x.get("minutes") or 0)) for x in offline_list)
+        total_work_sec = active_sec + offline_min * 60
+        goal_pct = round(min(150.0, (total_work_sec / max(1, daily_goal_sec)) * 100.0), 1)
+        core_pct = round((core_sec / active_sec) * 100.0, 1) if active_sec > 0 else 0.0
+        sph = round(switches / max(0.25, active_sec / 3600.0), 1) if active_sec >= 300 else 0.0
+        mood = int(ref.get("mood") or 0)
+        done_well = str(ref.get("done_well") or "")
+        tomorrow_first = str(ref.get("tomorrow_first") or "")
+        tomorrow_first_done = bool(ref.get("tomorrow_first_done", False))
+        has_diary = bool(done_well.strip() or tomorrow_first.strip())
+        has_ref = bool(mood or has_diary or offline_min > 0)
+
+        if total_work_sec <= 0:
+            level = 0
+        elif goal_pct < 35:
+            level = 1
+        elif goal_pct < 70:
+            level = 2
+        elif goal_pct < 100:
+            level = 3
+        else:
+            level = 4
+
+        if total_work_sec >= 300:
+            active_days_count += 1
+            total_month_work_sec += total_work_sec
+            total_month_deep_sec += deep_sec
+            weekday_totals[wd].append(total_work_sec)
+            current_streak += 1
+            best_streak = max(best_streak, current_streak)
+        else:
+            current_streak = 0
+
+        if goal_pct >= 100:
+            goal_met_days += 1
+        if has_ref:
+            reflection_days += 1
+        if mood > 0:
+            mood_values.append(mood)
+            if active_sec >= 600:
+                if sph <= 8.0:
+                    mood_low_sw.append(mood)
+                else:
+                    mood_high_sw.append(mood)
+                if mood >= 4:
+                    deep_high_mood.append(deep_sec)
+                elif mood <= 2:
+                    deep_low_mood.append(deep_sec)
+
+        if week_idx not in weekly_buckets:
+            weekly_buckets[week_idx] = {
+                "week": week_idx,
+                "label": f"{week_idx}주차",
+                "work_sec": 0,
+                "deep_sec": 0,
+                "core_pcts": [],
+                "moods": [],
+                "active_days": 0,
+            }
+        wb = weekly_buckets[week_idx]
+        wb["work_sec"] += total_work_sec
+        wb["deep_sec"] += deep_sec
+        if active_sec >= 300:
+            wb["core_pcts"].append(core_pct)
+            wb["active_days"] += 1
+        if mood > 0:
+            wb["moods"].append(mood)
+
+        days.append({
+            "date_str": dstr,
+            "day": day_num,
+            "weekday": wd,
+            "first_active": format_hhmm(first_ts),
+            "last_active": format_hhmm(last_ts),
+            "active_sec": active_sec,
+            "active_text": format_duration_ko(active_sec) if active_sec else "0분",
+            "offline_min": offline_min,
+            "offline_activities": offline_list,
+            "total_work_sec": total_work_sec,
+            "total_work_text": format_duration_ko(total_work_sec) if total_work_sec else "기록 없음",
+            "goal_progress_pct": goal_pct,
+            "core_ratio_pct": core_pct,
+            "deep_work_sec": deep_sec,
+            "deep_work_text": format_duration_ko(deep_sec) if deep_sec else "0분",
+            "switches_per_hour": sph,
+            "mood": mood,
+            "done_well": done_well,
+            "tomorrow_first": tomorrow_first,
+            "tomorrow_first_done": tomorrow_first_done,
+            "has_diary": has_diary,
+            "has_reflection": has_ref,
+            "top_categories": top_categories,
+            "top_work_items": top_work_items,
+            "focus_completed": focus_by_day.get(dstr, 0),
+            "level": level,
+        })
+
+    weekly_trend = []
+    for w_idx in sorted(weekly_buckets.keys()):
+        wb = weekly_buckets[w_idx]
+        avg_core = round(sum(wb["core_pcts"]) / len(wb["core_pcts"]), 1) if wb["core_pcts"] else 0.0
+        avg_mood = round(sum(wb["moods"]) / len(wb["moods"]), 1) if wb["moods"] else None
+        weekly_trend.append({
+            "week": wb["week"],
+            "label": wb["label"],
+            "work_sec": wb["work_sec"],
+            "work_hours": round(wb["work_sec"] / 3600.0, 1),
+            "work_text": format_duration_ko(wb["work_sec"]),
+            "deep_text": format_duration_ko(wb["deep_sec"]),
+            "avg_core_pct": avg_core,
+            "avg_mood": avg_mood,
+            "active_days": wb["active_days"],
+        })
+
+    # 컨디션-몰입 상관 인사이트 생성
+    insights: List[str] = []
+    wd_names = ["월", "화", "수", "목", "금", "토", "일"]
+    if mood_low_sw and mood_high_sw:
+        avg_lo = round(sum(mood_low_sw) / len(mood_low_sw), 1)
+        avg_hi = round(sum(mood_high_sw) / len(mood_high_sw), 1)
+        if avg_lo >= avg_hi + 0.3:
+            insights.append(
+                f"전환이 적은 날(시간당 8회 이하)의 평균 만족도는 {avg_lo}점으로, 전환이 잦았던 날({avg_hi}점)보다 높았어요."
+            )
+        else:
+            insights.append(
+                f"이번 달 컨디션 점수는 전환이 적은 날 평균 {avg_lo}점, 전환이 잦은 날 평균 {avg_hi}점을 기록했어요."
+            )
+    if deep_high_mood and deep_low_mood:
+        avg_dh = int(round(sum(deep_high_mood) / len(deep_high_mood)))
+        avg_dl = int(round(sum(deep_low_mood) / len(deep_low_mood)))
+        insights.append(
+            f"만족도 4~5점인 날의 평균 깊은 집중(20분+) 시간은 {format_duration_ko(avg_dh)}이었어요 (버거웠던 날 평균 {format_duration_ko(avg_dl)})."
+        )
+    if weekday_totals:
+        best_wd = max(weekday_totals.items(), key=lambda kv: sum(kv[1]) / len(kv[1]))
+        avg_wd_sec = int(round(sum(best_wd[1]) / len(best_wd[1])))
+        insights.append(
+            f"{month}월에 가장 업무 리듬이 활발했던 요일은 {wd_names[best_wd[0]]}요일(평균 {format_duration_ko(avg_wd_sec)})이었어요."
+        )
+    if goal_met_days > 0:
+        insights.append(
+            f"하루 집중 목표({format_duration_ko(daily_goal_sec)})를 {goal_met_days}일 달성했고, 최장 연속 기록은 {best_streak}일이에요."
+        )
+    if not insights:
+        insights.append("기록과 셀프 회고(컨디션 점수)가 며칠 쌓이면 나만의 요일·몰입 상관 패턴을 자동으로 분석해 드려요.")
+
+    avg_mood_all = round(sum(mood_values) / len(mood_values), 1) if mood_values else None
+    return {
+        "year": year,
+        "month": month,
+        "label": f"{year}년 {month}월",
+        "first_weekday": first_weekday,
+        "days_in_month": days_in_month,
+        "summary": {
+            "total_work_sec": total_month_work_sec,
+            "total_work_text": format_duration_ko(total_month_work_sec),
+            "total_deep_sec": total_month_deep_sec,
+            "total_deep_text": format_duration_ko(total_month_deep_sec),
+            "active_days": active_days_count,
+            "goal_met_days": goal_met_days,
+            "reflection_days": reflection_days,
+            "avg_mood": avg_mood_all,
+            "best_streak": best_streak,
+            "focus_completed_total": sum(focus_by_day.values()),
+        },
+        "days": days,
+        "weekly_trend": weekly_trend,
+        "insights": insights[:4],
+    }
+

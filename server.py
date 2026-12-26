@@ -1,7 +1,10 @@
 """
-워크펄스(WorkPulse) · 로컬 FastAPI 웹 서버 및 REST API
+워크펄스(WorkPulse) · 로컬 FastAPI 웹 서버 및 REST API (v1.3.0)
 - 127.0.0.1 로컬 전용 바인딩 (외부 노출 없음)
 - 대시보드 UI 서빙 (Cache-Control: no-store + 버전 쿼리로 업데이트 직후 캐시 무효화)
+- v1.3.0 추가: 아침 브리핑, 오프라인 복귀 넛지, 월간 트렌드·상관분석, 업무일지 초안,
+  사용자 정의 카테고리·#프로젝트 태그, 집중 세션 타이머, 타임라인 일괄 관리,
+  ZIP 백업/복원, 보관 주기 정리, 선택형 로컬 AI(Ollama)
 """
 
 from __future__ import annotations
@@ -13,16 +16,18 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from analyzer import CATEGORY_META
+from analyzer import analyze_month, build_worklog_draft, get_all_categories
 from autostart import is_autostart_enabled, set_autostart
 from config import SETTINGS, get_data_dir
+from focus import FOCUS
+from local_ai import generate_local_ai_review, list_ollama_models
 from mailer import (
     SMTP_PRESETS,
     build_context_analysis,
@@ -74,6 +79,10 @@ if PUBLIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(PUBLIC_DIR)), name="static")
 
 
+def _all_categories() -> List[Dict[str, Any]]:
+    return get_all_categories(STORE.list_custom_categories())
+
+
 @app.get("/", response_class=HTMLResponse)
 def index_page() -> HTMLResponse:
     index_file = PUBLIC_DIR / "index.html"
@@ -93,28 +102,37 @@ def favicon() -> Response:
 
 @app.get("/api/status")
 def api_status() -> Dict[str, Any]:
+    today = datetime.now().strftime("%Y-%m-%d")
+    sched_st = SCHEDULER.status()
+    nudges = TRACKER.nudges_snapshot()
+    nudges["reflection_reminder"] = sched_st.get("reflection_reminder")
     return {
         "ok": True,
         "version": VERSION,
         "data_dir": str(get_data_dir()),
         "live": TRACKER.snapshot(),
         "paused": TRACKER.is_paused(),
-        "scheduler": SCHEDULER.status(),
+        "focus": FOCUS.snapshot(),
+        "nudges": nudges,
+        "morning_brief": STORE.get_latest_morning_brief(today),
+        "scheduler": sched_st,
         "autostart": is_autostart_enabled(),
         "updater": UPDATER.snapshot(),
-        "categories": CATEGORY_META,
+        "categories": _all_categories(),
+        "tags": STORE.list_project_tags(),
         "smtp_presets": SMTP_PRESETS,
-        "today": datetime.now().strftime("%Y-%m-%d"),
+        "today": today,
     }
 
 
 class ToggleTrackingReq(BaseModel):
     paused: bool
+    duration_min: Optional[int] = None
 
 
 @app.post("/api/tracking/toggle")
 def api_toggle_tracking(body: ToggleTrackingReq) -> Dict[str, Any]:
-    snap = TRACKER.set_paused(body.paused)
+    snap = TRACKER.set_paused(body.paused, duration_min=body.duration_min)
     return {"ok": True, "paused": TRACKER.is_paused(), "live": snap}
 
 
@@ -137,14 +155,63 @@ def api_report(
             "end_time": datetime.fromtimestamp(float(s["end_ts"])).strftime("%H:%M:%S"),
         })
 
+    morning_brief = STORE.get_latest_morning_brief(target) if scope == "daily" else None
+    focus_sessions = STORE.list_focus_sessions(analysis["start_date"], analysis["end_date"])
+
     return {
         "ok": True,
         "scope": scope,
         "analysis": analysis,
         "reflection": reflection,
+        "morning_brief": morning_brief,
+        "focus_sessions": focus_sessions,
         "timeline": timeline,
         "available_dates": STORE.get_available_dates(limit=90),
     }
+
+
+@app.get("/api/monthly")
+def api_monthly(month: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    now = datetime.now()
+    if month:
+        try:
+            parts = month.strip().split("-")
+            year, mon = int(parts[0]), int(parts[1])
+            if not (2000 <= year <= 2100 and 1 <= mon <= 12):
+                raise ValueError
+        except Exception:
+            raise HTTPException(status_code=400, detail="월 형식이 올바르지 않습니다 (YYYY-MM).")
+    else:
+        year, mon = now.year, now.month
+
+    _, _, sessions, ref_map, focus_list = STORE.get_month_bundle(year, mon)
+    monthly = analyze_month(
+        year,
+        mon,
+        sessions,
+        ref_map,
+        focus_list,
+        goals=SETTINGS.get().get("goals"),
+        custom_categories=STORE.list_custom_categories(),
+    )
+    return {"ok": True, "monthly": monthly}
+
+
+@app.get("/api/export/worklog")
+def api_export_worklog(
+    date: Optional[str] = Query(default=None),
+    scope: str = Query(default="daily"),
+    format: str = Query(default="plain"),
+) -> Dict[str, Any]:
+    target = date or datetime.now().strftime("%Y-%m-%d")
+    fmt = "markdown" if format == "markdown" else "plain"
+    cfg = SETTINGS.get()
+    try:
+        analysis, reflection, _ = build_context_analysis(scope=scope, target_date=target, cfg=cfg)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).")
+    draft = build_worklog_draft(analysis, reflection, cfg, scope=scope, fmt=fmt)
+    return {"ok": True, **draft}
 
 
 @app.get("/api/report/email-preview")
@@ -177,6 +244,10 @@ class ReflectionReq(BaseModel):
     offline_activities: list[Dict[str, Any]] = []
 
 
+class NextActionDoneReq(BaseModel):
+    done: bool
+
+
 @app.get("/api/reflection/{date_str}")
 def api_get_reflection(date_str: str) -> Dict[str, Any]:
     return {"ok": True, "reflection": STORE.get_reflection(date_str)}
@@ -191,6 +262,14 @@ def api_save_reflection(date_str: str, body: ReflectionReq) -> Dict[str, Any]:
         tomorrow_first=body.tomorrow_first,
         offline_activities=body.offline_activities,
     )
+    if body.done_well or body.mood > 0:
+        SCHEDULER.dismiss_reflection_reminder()
+    return {"ok": True, "reflection": saved}
+
+
+@app.post("/api/reflection/{source_date}/next-action-done")
+def api_toggle_next_action_done(source_date: str, body: NextActionDoneReq) -> Dict[str, Any]:
+    saved = STORE.set_tomorrow_first_done(source_date, body.done)
     return {"ok": True, "reflection": saved}
 
 
@@ -210,10 +289,31 @@ def api_export_csv(
     )
 
 
+class BatchIdsReq(BaseModel):
+    ids: List[int]
+
+
+class BatchCategoryReq(BaseModel):
+    ids: List[int]
+    category: str
+
+
 @app.delete("/api/sessions/item/{session_id}")
 def api_delete_session_item(session_id: int) -> Dict[str, Any]:
     ok = STORE.delete_session(session_id)
     return {"ok": ok}
+
+
+@app.post("/api/sessions/batch-delete")
+def api_batch_delete_sessions(body: BatchIdsReq) -> Dict[str, Any]:
+    deleted = STORE.delete_sessions_batch(body.ids)
+    return {"ok": True, "deleted": deleted}
+
+
+@app.post("/api/sessions/batch-category")
+def api_batch_category_sessions(body: BatchCategoryReq) -> Dict[str, Any]:
+    updated = STORE.update_sessions_category_batch(body.ids, body.category)
+    return {"ok": True, "updated": updated}
 
 
 @app.delete("/api/sessions/{date_str}")
@@ -221,6 +321,132 @@ def api_clear_date(date_str: str) -> Dict[str, Any]:
     deleted = STORE.clear_date(date_str)
     return {"ok": True, "deleted": deleted}
 
+
+# --- 집중 세션(딥워크/포모도로) ---
+
+class FocusStartReq(BaseModel):
+    minutes: int = 25
+    label: str = ""
+
+
+class FocusStopReq(BaseModel):
+    completed: bool = False
+
+
+@app.get("/api/focus")
+def api_focus_status() -> Dict[str, Any]:
+    return {"ok": True, "focus": FOCUS.snapshot()}
+
+
+@app.post("/api/focus/start")
+def api_focus_start(body: FocusStartReq) -> Dict[str, Any]:
+    snap = FOCUS.start(minutes=body.minutes, label=body.label)
+    return {"ok": True, "focus": snap}
+
+
+@app.post("/api/focus/stop")
+def api_focus_stop(body: Optional[FocusStopReq] = None) -> Dict[str, Any]:
+    snap = FOCUS.stop(completed=bool(body.completed) if body else False)
+    return {"ok": True, "focus": snap}
+
+
+# --- 자리 비움 복귀 & 웰빙 휴식 알림 ---
+
+class IdleConvertReq(BaseModel):
+    kind: str = "회의"
+    title: str = ""
+    minutes: Optional[int] = None
+
+
+@app.post("/api/idle-return/{prompt_id}/convert")
+def api_idle_return_convert(prompt_id: str, body: IdleConvertReq) -> Dict[str, Any]:
+    res = TRACKER.resolve_idle_return(
+        prompt_id,
+        convert=True,
+        kind=body.kind,
+        title=body.title,
+        minutes=body.minutes,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("message", "알림을 찾을 수 없습니다."))
+    return res
+
+
+@app.post("/api/idle-return/{prompt_id}/dismiss")
+def api_idle_return_dismiss(prompt_id: str) -> Dict[str, Any]:
+    return TRACKER.resolve_idle_return(prompt_id, convert=False)
+
+
+@app.post("/api/wellness/ack-break")
+def api_wellness_ack_break() -> Dict[str, Any]:
+    return TRACKER.ack_break()
+
+
+@app.post("/api/nudges/dismiss-reminder")
+def api_dismiss_reminder() -> Dict[str, Any]:
+    SCHEDULER.dismiss_reflection_reminder()
+    return {"ok": True}
+
+
+# --- 사용자 정의 카테고리 & #프로젝트 태그 ---
+
+class CustomCategoryReq(BaseModel):
+    name: str
+    color: str = "#2563EB"
+    description: str = ""
+
+
+@app.get("/api/categories")
+def api_list_categories() -> Dict[str, Any]:
+    return {"ok": True, "categories": _all_categories()}
+
+
+@app.post("/api/categories")
+def api_add_category(body: CustomCategoryReq) -> Dict[str, Any]:
+    existing_names = {c["id"] for c in _all_categories()}
+    if body.name.strip() in existing_names:
+        raise HTTPException(status_code=400, detail="이미 존재하는 업무 유형 이름입니다.")
+    try:
+        cat = STORE.add_custom_category(body.name, body.color, body.description)
+        return {"ok": True, "category": cat, "categories": _all_categories()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/categories/{name}")
+def api_delete_category(name: str) -> Dict[str, Any]:
+    ok = STORE.delete_custom_category(name)
+    return {"ok": ok, "categories": _all_categories()}
+
+
+class ProjectTagReq(BaseModel):
+    tag_name: str
+    pattern: str
+    match_type: str = "title"
+    color: str = "#4F46E5"
+
+
+@app.get("/api/tags")
+def api_list_tags() -> Dict[str, Any]:
+    return {"ok": True, "tags": STORE.list_project_tags()}
+
+
+@app.post("/api/tags")
+def api_add_tag(body: ProjectTagReq) -> Dict[str, Any]:
+    try:
+        tag = STORE.add_project_tag(body.tag_name, body.pattern, body.match_type, body.color)
+        return {"ok": True, "tag": tag}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/tags/{tag_id}")
+def api_delete_tag(tag_id: int) -> Dict[str, Any]:
+    ok = STORE.delete_project_tag(tag_id)
+    return {"ok": ok}
+
+
+# --- 설정 / 분류 규칙 / 보관 주기 ---
 
 @app.get("/api/settings")
 def api_get_settings() -> Dict[str, Any]:
@@ -277,6 +503,76 @@ def api_delete_rule(rule_id: int) -> Dict[str, Any]:
     ok = STORE.delete_custom_rule(rule_id)
     return {"ok": ok}
 
+
+class PruneReq(BaseModel):
+    retention_days: Optional[int] = None
+
+
+@app.post("/api/privacy/prune")
+def api_prune_titles(body: Optional[PruneReq] = None) -> Dict[str, Any]:
+    days = (
+        int(body.retention_days)
+        if (body is not None and body.retention_days is not None)
+        else int((SETTINGS.get().get("privacy") or {}).get("retention_days") or 0)
+    )
+    if days <= 0:
+        raise HTTPException(status_code=400, detail="보관 주기(일)를 1일 이상으로 설정해 주세요.")
+    pruned = STORE.prune_old_titles(days)
+    return {"ok": True, "pruned": pruned, "retention_days": days}
+
+
+# --- 데이터 백업 / 복원 (ZIP) ---
+
+@app.get("/api/backup/export")
+def api_backup_export(include_secrets: bool = Query(default=False)) -> Response:
+    zip_bytes = STORE.export_backup_zip(include_secrets=include_secrets)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    filename = f"workpulse_backup_{stamp}.zip"
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/backup/import")
+async def api_backup_import(request: Request) -> Dict[str, Any]:
+    raw = await request.body()
+    try:
+        return STORE.import_backup_zip(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- 선택형 로컬 AI (Ollama) ---
+
+class AiReviewReq(BaseModel):
+    date: Optional[str] = None
+    scope: str = "daily"
+
+
+@app.get("/api/ai/models")
+def api_ai_models(endpoint: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    ep = endpoint or str((SETTINGS.get().get("ai") or {}).get("endpoint") or "http://127.0.0.1:11434")
+    try:
+        models = list_ollama_models(ep)
+        return {"ok": True, "endpoint": ep, "models": models}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/ai/review")
+def api_ai_review(body: AiReviewReq) -> Dict[str, Any]:
+    target = body.date or datetime.now().strftime("%Y-%m-%d")
+    cfg = SETTINGS.get()
+    try:
+        analysis, reflection, _ = build_context_analysis(scope=body.scope, target_date=target, cfg=cfg)
+        return generate_local_ai_review(analysis, reflection, cfg, scope=body.scope)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- 메일 & 업데이트 & 종료 ---
 
 class SendReportReq(BaseModel):
     scope: str = "daily"
