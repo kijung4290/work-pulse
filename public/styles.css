@@ -749,6 +749,14 @@ html, body {
 
 .inspector-summary {
   color: var(--ink-2);
+  min-width: 0;
+  flex: 1;
+}
+
+#btnInspectHourTimeline {
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--accent);
 }
 
 /* Insights & Coaching */
@@ -917,6 +925,10 @@ html, body {
   font-size: 11.5px;
   color: var(--pulse);
   font-weight: 600;
+}
+
+.saved-stamp.dirty {
+  color: #D97706;
 }
 
 .mood-row {
@@ -1530,11 +1542,26 @@ html, body {
     flex-wrap: wrap;
   }
   .rail-bottom {
-    display: none;
+    margin-top: 0;
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .focus-rail-card,
+  .live-card {
+    flex: 1 1 210px;
+    padding: 8px 10px;
+  }
+  .rail-meta {
+    width: 100%;
+    padding-top: 2px;
   }
   .form-grid,
   .rule-adder,
-  .offline-adder {
+  .offline-adder,
+  .cal-offline-adder {
     grid-template-columns: 1fr;
   }
   .workspace {
@@ -2146,6 +2173,38 @@ html, body {
   gap: 6px;
 }
 
+.cal-offline-adder {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 62px auto;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.hour-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hour-filter-pill button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
 /* Batch Timeline Bar */
 .batch-bar {
   display: flex;
@@ -2204,6 +2263,10 @@ html, body {
   min-height: 320px;
 }
 
+.worklog-print-view {
+  display: none;
+}
+
 @media (max-width: 1140px) {
   .trends-grid,
   .trends-bottom {
@@ -2226,23 +2289,33 @@ html, body {
   .view,
   .toast,
   .modal-card .form-actions,
-  .modal-card .pill-tabs {
+  .modal-card .pill-tabs,
+  .worklog-textarea {
     display: none !important;
   }
   .modal-backdrop:not(.hidden) {
     position: static;
     background: #FFFFFF;
     padding: 0;
+    display: block;
   }
   .modal-card {
     box-shadow: none;
+    border: none;
     max-width: 100%;
     padding: 0;
+    background: #FFFFFF;
+    color: #111827;
   }
-  .worklog-textarea {
-    border: none;
-    height: auto;
-    min-height: 600px;
+  .worklog-print-view {
+    display: block !important;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-sans);
+    font-size: 11pt;
+    line-height: 1.65;
+    color: #111827;
+    margin: 12px 0 0;
   }
 }
 

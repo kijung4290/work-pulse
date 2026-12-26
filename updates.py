@@ -23,11 +23,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 REPOSITORY = os.environ.get("WORKPULSE_REPO", "kijung4290/work-pulse")
 API_BASE = f"https://api.github.com/repos/{REPOSITORY}"
 SITE_BASE = f"https://github.com/{REPOSITORY}"
 MAX_INSTALLER_BYTES = 250 * 1024 * 1024
+_ETAG_LOCK = threading.Lock()
+_LAST_ETAG: Optional[str] = None
+_LAST_RELEASE_PAYLOAD: Optional[Dict[str, Any]] = None
 RELEASE_HOSTS = {
     "github.com",
     "api.github.com",
@@ -66,12 +69,14 @@ def version_tuple(tag: str) -> tuple[int, int, int]:
     return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
-def _gh_request(url: str, accept: str) -> Request:
+def _gh_request(url: str, accept: str, *, etag: Optional[str] = None) -> Request:
     headers = {
         "User-Agent": f"WorkPulse-Updater/{VERSION}",
         "Accept": accept,
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if etag:
+        headers["If-None-Match"] = etag
     token = os.environ.get("WORKPULSE_GH_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -127,16 +132,50 @@ def parse_release_payload(payload: Dict[str, Any], current_version: str = VERSIO
 
 
 def fetch_latest_release(current_version: str = VERSION) -> Optional[ReleaseInfo]:
+    global _LAST_ETAG, _LAST_RELEASE_PAYLOAD
+    with _ETAG_LOCK:
+        cached_etag = _LAST_ETAG
+        cached_payload = _LAST_RELEASE_PAYLOAD
+
     try:
-        with _OPENER.open(_gh_request(f"{API_BASE}/releases/latest", "application/vnd.github+json"), timeout=12) as resp:
+        req = _gh_request(
+            f"{API_BASE}/releases/latest",
+            "application/vnd.github+json",
+            etag=cached_etag,
+        )
+        with _OPENER.open(req, timeout=12) as resp:
             data = resp.read(1024 * 1024)
-        return parse_release_payload(json.loads(data.decode("utf-8")), current_version)
+            new_etag = resp.headers.get("ETag")
+        payload = json.loads(data.decode("utf-8"))
+        with _ETAG_LOCK:
+            if new_etag:
+                _LAST_ETAG = new_etag
+            _LAST_RELEASE_PAYLOAD = payload
+        return parse_release_payload(payload, current_version)
     except HTTPError as exc:
+        if exc.code == 304 and cached_payload is not None:
+            return parse_release_payload(cached_payload, current_version)
         if exc.code == 404:
             return None
         raise RuntimeError(f"GitHub 릴리스 조회 실패 (HTTP {exc.code})") from exc
     except URLError as exc:
         raise RuntimeError(f"네트워크 연결 실패: {exc.reason}") from exc
+
+
+def cleanup_stale_installers(max_age_sec: int = 3600) -> int:
+    """이전 자동 업데이트로 %TEMP%에 남아 있는 오래된 WorkPulse 설치 파일을 정리한다."""
+    removed = 0
+    now = time.time()
+    tmp_dir = Path(tempfile.gettempdir())
+    for cand in tmp_dir.glob("WorkPulse-*.exe"):
+        try:
+            st = cand.stat()
+            if (now - st.st_mtime) >= max_age_sec:
+                cand.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def download_installer(release: ReleaseInfo, on_progress=None) -> Path:
@@ -290,6 +329,10 @@ class UpdateManager:
         if self._bg_started:
             return
         self._bg_started = True
+        try:
+            cleanup_stale_installers()
+        except Exception:
+            pass
 
         def loop() -> None:
             time.sleep(4.0)

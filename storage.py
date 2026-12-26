@@ -333,6 +333,12 @@ class ActivityStore:
             )
             return cur.rowcount
 
+    @staticmethod
+    def _safe_csv_cell(val: Any) -> Any:
+        if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + val
+        return val
+
     def export_csv(self, start_date: str, end_date: Optional[str] = None) -> str:
         sessions = self.get_sessions(start_date, end_date, include_idle=True)
         buf = io.StringIO()
@@ -350,11 +356,11 @@ class ActivityStore:
                 et,
                 s["duration_sec"],
                 s.get("active_input_sec", 0),
-                s["app_display"],
-                s["app_name"],
-                s["category"],
-                s["work_item"],
-                s["window_title"],
+                self._safe_csv_cell(s["app_display"]),
+                self._safe_csv_cell(s["app_name"]),
+                self._safe_csv_cell(s["category"]),
+                self._safe_csv_cell(s["work_item"]),
+                self._safe_csv_cell(s["window_title"]),
                 "휴식·오프라인" if s["is_idle"] else "PC 작업",
             ])
         return "\ufeff" + buf.getvalue()

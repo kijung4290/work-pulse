@@ -21,6 +21,7 @@ import uvicorn
 
 from autostart import is_autostart_enabled, set_autostart
 from config import DEFAULT_PORT, SETTINGS
+from focus import FOCUS
 from scheduler import SCHEDULER
 from server import app
 from tracker import TRACKER
@@ -102,6 +103,8 @@ def main() -> None:
         )
         if tray.start():
             TRACKER.set_notifier(tray.notify)
+            TRACKER.set_state_change_callback(tray.refresh_icon)
+            FOCUS.set_state_change_callback(tray.refresh_icon)
             SCHEDULER.set_notifier(tray.notify)
             UPDATER.set_notifier(tray.notify)
 

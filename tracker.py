@@ -99,6 +99,7 @@ class ActivityTracker:
         self._paused: bool = False
         self._paused_until_ts: Optional[float] = None
         self._notifier: Optional[Callable[[str, str], None]] = None
+        self._on_state_change: Optional[Callable[[], None]] = None
         self._idle_started_ts: Optional[float] = None
         self._pending_idle_returns: List[Dict[str, Any]] = []
         self._continuous_active_sec: int = 0
@@ -122,6 +123,20 @@ class ActivityTracker:
         with self._lock:
             self._notifier = cb
 
+    def set_state_change_callback(self, cb: Optional[Callable[[], None]]) -> None:
+        with self._lock:
+            self._on_state_change = cb
+
+    def _emit_state_change(self) -> None:
+        cb = None
+        with self._lock:
+            cb = self._on_state_change
+        if cb:
+            try:
+                cb()
+            except Exception:
+                pass
+
     def _notify(self, title: str, msg: str) -> None:
         cb = None
         with self._lock:
@@ -139,6 +154,18 @@ class ActivityTracker:
             self._stop_event.clear()
             cfg = SETTINGS.get()
             self._paused = not bool(cfg.get("tracking", {}).get("enabled", True))
+            self._paused_until_ts = None
+            raw_until = STORE.get_meta("paused_until_ts", "")
+            if raw_until:
+                try:
+                    until_ts = float(raw_until)
+                    if until_ts > time.time():
+                        self._paused = True
+                        self._paused_until_ts = until_ts
+                    else:
+                        STORE.set_meta("paused_until_ts", "")
+                except ValueError:
+                    STORE.set_meta("paused_until_ts", "")
             self._thread = threading.Thread(
                 target=self._loop, daemon=True, name="workpulse-tracker"
             )
@@ -162,20 +189,29 @@ class ActivityTracker:
             self._live["status"] = "stopped"
 
     def set_paused(self, paused: bool, duration_min: Optional[int] = None) -> Dict[str, Any]:
+        is_timed = bool(paused and duration_min and int(duration_min) > 0)
         with self._lock:
             self._paused = bool(paused)
             if self._paused:
                 self._live["status"] = "paused"
                 self._continuous_active_sec = 0
                 self._break_alert = None
-                if duration_min and int(duration_min) > 0:
+                if is_timed:
                     mins = max(1, min(480, int(duration_min)))
                     self._paused_until_ts = time.time() + mins * 60
                 else:
                     self._paused_until_ts = None
             else:
                 self._paused_until_ts = None
-        SETTINGS.update({"tracking": {"enabled": not self._paused}})
+            until_val = self._paused_until_ts
+
+        # 시간 한정 일시정지는 재부팅 후 영구 멈춤이 되지 않도록 tracking.enabled를 건드리지 않고 만료 시각만 보관
+        if is_timed and until_val is not None:
+            STORE.set_meta("paused_until_ts", str(until_val))
+        else:
+            STORE.set_meta("paused_until_ts", "")
+            SETTINGS.update({"tracking": {"enabled": not self._paused}})
+        self._emit_state_change()
         return self.snapshot()
 
     def is_paused(self) -> bool:

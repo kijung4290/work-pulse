@@ -28,6 +28,21 @@ class FocusManager:
         self._last_nudge_ts: float = 0.0
         self._last_nudge_msg: str = ""
         self._last_completed_msg: str = ""
+        self._on_state_change: Optional[Callable[[], None]] = None
+
+    def set_state_change_callback(self, cb: Optional[Callable[[], None]]) -> None:
+        with self._lock:
+            self._on_state_change = cb
+
+    def _emit_state_change(self) -> None:
+        cb = None
+        with self._lock:
+            cb = self._on_state_change
+        if cb:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def start(self, minutes: int = 25, label: str = "") -> Dict[str, Any]:
         mins = max(1, min(180, int(minutes or 25)))
@@ -46,7 +61,9 @@ class FocusManager:
             self._last_nudge_ts = 0.0
             self._last_nudge_msg = ""
             self._last_completed_msg = ""
-            return self.snapshot()
+            snap = self.snapshot()
+        self._emit_state_change()
+        return snap
 
     def _stop_locked(self, *, completed: bool, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         if not self._active:
@@ -76,7 +93,8 @@ class FocusManager:
             saved = self._stop_locked(completed=completed)
             snap = self.snapshot()
             snap["saved_session"] = saved
-            return snap
+        self._emit_state_change()
+        return snap
 
     def is_active(self) -> bool:
         with self._lock:
@@ -106,6 +124,7 @@ class FocusManager:
                 msg = f"「{label}」 {planned}분 집중 세션을 마쳤어요! 수고하셨습니다."
                 if notify_cb:
                     notify_cb("워크펄스 집중 완료", msg)
+                self._emit_state_change()
                 return msg
 
             # 2) 방해 감지 (핵심 카테고리가 아닌 창에 설정 시간 이상 머물 때)

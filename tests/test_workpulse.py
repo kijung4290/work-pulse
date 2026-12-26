@@ -603,4 +603,125 @@ def test_v131_previous_day_last_work_first_boot_briefing():
     assert r_rep2.json()["last_work_dismissed"] is True
 
 
+def test_v132_reliability_security_classification_and_updates():
+    client = TestClient(app)
+    from focus import FOCUS
+    from tracker import TRACKER
+    from updates import cleanup_stale_installers, fetch_latest_release
+    from urllib.error import HTTPError
+
+    # 1) 웹메일·웹도구 서비스명 우선 분류 (제목에 '사업계획서'가 있어도 Gmail은 소통·메일·협업)
+    _, cat_mail, _ = classify_activity("chrome.exe", "2026 사업계획서 검토 요청 - Gmail - Google Chrome")
+    assert cat_mail == "소통·메일·협업"
+    _, cat_sheets, _ = classify_activity("msedge.exe", "결과보고서 지표 - Google Sheets - Edge")
+    assert cat_sheets == "표·예산·데이터"
+    disp_herdr, cat_herdr, _ = classify_activity("herdr-app.exe", "Herdr")
+    assert disp_herdr == "Herdr" and cat_herdr == "개발·자동화"
+
+    # 2) 제목만 가리기(mask_only_keywords): 시간은 제외하지 않고 창 제목만 치환
+    cfg_mask = SETTINGS.get()
+    cfg_mask["privacy"]["mask_only_keywords"] = ["초기상담", "사례관리"]
+    excluded, safe_app, safe_title = sanitize_activity("Hwp.exe", "홍길동_초기상담지.hwpx - 한컴오피스 한글", cfg_mask)
+    assert excluded is False
+    assert safe_app == "Hwp.exe"
+    assert safe_title == "[민감 문서 보호됨]"
+
+    # 3) 시간 한정 일시정지 시 tracking.enabled를 False로 영구 덮어쓰지 않고 paused_until_ts만 저장
+    SETTINGS.update({"tracking": {"enabled": True}})
+    TRACKER.set_paused(True, duration_min=30)
+    assert TRACKER.is_paused() is True
+    assert SETTINGS.get()["tracking"]["enabled"] is True
+    assert float(STORE.get_meta("paused_until_ts", "0")) > 0
+    TRACKER.set_paused(False)
+    assert STORE.get_meta("paused_until_ts", "") == ""
+
+    # 4) 상태 변경 콜백 (트레이 아이콘 동기화)
+    events = []
+    TRACKER.set_state_change_callback(lambda: events.append("tracker"))
+    FOCUS.set_state_change_callback(lambda: events.append("focus"))
+    try:
+        TRACKER.set_paused(True, duration_min=15)
+        TRACKER.set_paused(False)
+        FOCUS.start(minutes=10, label="콜백 테스트")
+        FOCUS.stop(completed=False)
+        assert events.count("tracker") >= 2
+        assert events.count("focus") >= 2
+    finally:
+        TRACKER.set_state_change_callback(None)
+        FOCUS.set_state_change_callback(None)
+
+    # 5) CSV 수식 인젝션 방어
+    csv_day = "2026-12-22"
+    STORE.clear_date(csv_day)
+    STORE.record_sample(
+        ts=datetime(2026, 12, 22, 10, 0, 0).timestamp(),
+        duration_sec=120,
+        app_name="EXCEL.EXE",
+        app_display="Microsoft Excel",
+        window_title="=CMD|' /C calc'!A0",
+        work_item="+SUM(A1:A2)",
+        category="표·예산·데이터",
+    )
+    csv_text = STORE.export_csv(csv_day, csv_day)
+    assert "'=CMD" in csv_text
+    assert "'+SUM(A1:A2)" in csv_text
+
+    # 6) 로컬 API 외부 출처(CSRF) 차단 & 정상 로컬 출처 허용
+    r_bad_origin = client.post(
+        "/api/tracking/toggle",
+        json={"paused": False},
+        headers={"Origin": "https://evil.example.com"},
+    )
+    assert r_bad_origin.status_code == 403
+
+    r_bad_fetch_site = client.post(
+        "/api/tracking/toggle",
+        json={"paused": False},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert r_bad_fetch_site.status_code == 403
+
+    r_ok_origin = client.post(
+        "/api/tracking/toggle",
+        json={"paused": False},
+        headers={"Origin": "http://127.0.0.1:8795", "Sec-Fetch-Site": "same-origin"},
+    )
+    assert r_ok_origin.status_code == 200
+
+    # 7) GitHub API ETag(304 Not Modified) 캐시 및 오래된 임시 설치파일 정리
+    import updates as upd_mod
+    payload_bytes = (
+        '{"tag_name":"v1.9.0","draft":false,"prerelease":false,'
+        '"html_url":"https://github.com/kijung4290/work-pulse/releases/tag/v1.9.0","assets":[]}'
+    ).encode("utf-8")
+
+    class _FakeResp200:
+        headers = {"ETag": '"etag-test-1"'}
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self, *_a): return payload_bytes
+
+    upd_mod._LAST_ETAG = None
+    upd_mod._LAST_RELEASE_PAYLOAD = None
+    with patch.object(upd_mod._OPENER, "open", return_value=_FakeResp200()):
+        rel1 = fetch_latest_release(current_version="1.3.2")
+        assert rel1 is not None and rel1.version == "1.9.0"
+
+    def _raise_304(req, timeout=12):
+        assert req.get_header("If-none-match") == '"etag-test-1"'
+        raise HTTPError(req.full_url, 304, "Not Modified", {}, None)
+
+    with patch.object(upd_mod._OPENER, "open", side_effect=_raise_304):
+        rel2 = fetch_latest_release(current_version="1.3.2")
+        assert rel2 is not None and rel2.version == "1.9.0"
+
+    # 오래된 임시 설치 파일 정리
+    stale = Path(tempfile.gettempdir()) / "WorkPulse-0.0.1-teststale.exe"
+    stale.write_bytes(b"stub")
+    old_ts = datetime.now().timestamp() - 7200
+    os.utime(stale, (old_ts, old_ts))
+    removed = cleanup_stale_installers(max_age_sec=3600)
+    assert removed >= 1 and not stale.exists()
+
+
 

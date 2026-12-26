@@ -17,9 +17,10 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -66,8 +67,49 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="WorkPulse Local Server", version=VERSION, lifespan=lifespan)
 
 
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
+def _extract_hostname(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if "://" in val:
+        return (urlsplit(val).hostname or "").lower()
+    return (urlsplit(f"http://{val}").hostname or "").lower()
+
+
 @app.middleware("http")
-async def _no_store_cache(request: Request, call_next):
+async def _protect_local_origin(request: Request, call_next):
+    host = _extract_hostname(request.headers.get("host", ""))
+    if host and host not in _LOCAL_HOSTS:
+        return JSONResponse(
+            {"detail": "로컬 주소(127.0.0.1/localhost)에서만 접근할 수 있습니다."},
+            status_code=403,
+        )
+
+    if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in {"same-origin", "same-site", "none"}:
+            return JSONResponse(
+                {"detail": "외부 출처에서의 요청은 보안상 차단되었습니다."},
+                status_code=403,
+            )
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        if origin:
+            if _extract_hostname(origin) not in _LOCAL_HOSTS:
+                return JSONResponse(
+                    {"detail": "외부 출처(Origin)에서의 변경 요청은 보안상 차단되었습니다."},
+                    status_code=403,
+                )
+        elif referer:
+            if _extract_hostname(referer) not in _LOCAL_HOSTS:
+                return JSONResponse(
+                    {"detail": "외부 출처(Referer)에서의 변경 요청은 보안상 차단되었습니다."},
+                    status_code=403,
+                )
+
     resp = await call_next(request)
     if request.url.path == "/" or request.url.path.startswith("/static/") or request.url.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"

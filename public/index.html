@@ -285,6 +285,7 @@
             <div class="ribbon-inspector" id="ribbonInspector">
               <span class="inspector-time mono" id="inspHour">--시</span>
               <span class="inspector-summary" id="inspText">시간대 막대를 선택하면 상세 흐름을 보여드립니다.</span>
+              <button type="button" class="btn-link-xs hidden" id="btnInspectHourTimeline">이 시간 기록 보기 →</button>
             </div>
           </article>
 
@@ -499,6 +500,18 @@
               <div class="cal-cat-chips" id="mDetailCats"></div>
               <div class="cal-work-list" id="mDetailWorks"></div>
               <div class="cal-offline-list" id="mDetailOffline"></div>
+              <div class="cal-offline-adder">
+                <select id="calOffKind" class="select-input" aria-label="오프라인 업무 구분">
+                  <option value="회의">회의</option>
+                  <option value="방문·대면상담">방문·대면상담</option>
+                  <option value="전화·조율">전화·조율</option>
+                  <option value="교육·외근">교육·외근</option>
+                  <option value="기타 업무">기타 업무</option>
+                </select>
+                <input type="text" id="calOffTitle" class="text-input" placeholder="오프라인 업무 추가 (예: 사례회의)">
+                <input type="number" id="calOffMinutes" class="text-input mono" min="5" max="480" value="30" aria-label="분">
+                <button type="button" class="btn-secondary btn-sm" id="btnCalAddOffline">추가</button>
+              </div>
             </div>
 
             <div class="cal-section cal-diary-box">
@@ -558,6 +571,10 @@
               <p class="card-sub">모든 기록은 내 PC에만 보관되며, 여러 줄을 선택해 일괄 분류하거나 삭제할 수 있습니다.</p>
             </div>
             <div class="timeline-actions">
+              <span class="hour-filter-pill hidden" id="timelineHourPill">
+                <span class="mono" id="timelineHourPillText"></span>
+                <button type="button" id="btnClearHourFilter" aria-label="시간 필터 해제">×</button>
+              </span>
               <input type="search" id="timelineSearch" class="text-input" placeholder="프로그램·문서명 검색…">
               <select id="timelineCatFilter" class="select-input" aria-label="카테고리 필터">
                 <option value="">전체 업무 분류</option>
@@ -952,8 +969,12 @@
                   <textarea id="privApps" class="textarea-input mono" rows="4"></textarea>
                 </div>
                 <div class="field">
-                  <label for="privKeywords">기록 제외 민감 키워드 (줄바꿈 구분)</label>
+                  <label for="privKeywords">기록 제외 민감 키워드 (시간도 제외 · 줄바꿈 구분)</label>
                   <textarea id="privKeywords" class="textarea-input" rows="4"></textarea>
+                </div>
+                <div class="field full">
+                  <label for="privMaskKeywords">제목만 가릴 민감 키워드 (업무 시간·유형은 기록, 창 제목만 [민감 문서 보호됨]으로 치환 · 줄바꿈 구분)</label>
+                  <textarea id="privMaskKeywords" class="textarea-input" rows="2" placeholder="예: 초기상담&#10;사례관리&#10;상담일지"></textarea>
                 </div>
               </div>
               <div class="form-actions">
@@ -1188,6 +1209,7 @@
         </div>
       </div>
       <textarea id="worklogContent" class="textarea-input worklog-textarea mono" rows="16"></textarea>
+      <pre id="worklogPrintView" class="worklog-print-view" aria-hidden="true"></pre>
       <div class="form-actions" style="justify-content:flex-end;">
         <button type="button" class="btn-secondary" id="btnWorklogPrint">인쇄 / PDF</button>
         <button type="button" class="btn-secondary" id="btnWorklogDownload">파일 저장</button>

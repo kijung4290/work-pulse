@@ -14,11 +14,15 @@
     selectedMonthDay: null,
     selectedMonthDayObj: null,
     calDiaryMood: 0,
+    calDiaryOffline: [],
     reflection: { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [] },
+    reflectionDirty: false,
+    reflectionDate: "",
     morningBrief: null,
     activeIdleReturn: null,
     focus: null,
     selectedHour: null,
+    timelineHourFilter: null,
     selectedSessionIds: new Set(),
     worklogFormat: "plain",
     worklogFilename: "workpulse_worklog.txt",
@@ -148,6 +152,7 @@
       state.categories = data.categories || [];
       state.tags = data.tags || [];
       state.smtpPresets = data.smtp_presets || {};
+      const prevToday = state.today;
       state.paused = Boolean(data.paused);
       state.today = data.today;
       state.focus = data.focus || null;
@@ -155,6 +160,17 @@
       if (!state.date) {
         state.date = data.today;
         $("#datePicker").value = data.today;
+      } else if (prevToday && data.today && prevToday !== data.today && state.date === prevToday && !state.reflectionDirty) {
+        // 자정을 넘긴 경우 오늘 날짜로 자동 전환
+        state.date = data.today;
+        $("#datePicker").value = data.today;
+        state.selectedHour = null;
+        state.timelineHourFilter = null;
+        if (state.month === prevToday.slice(0, 7)) {
+          state.month = data.today.slice(0, 7);
+        }
+        loadReport();
+        if (state.view === "trends") loadMonthly();
       }
       if (!state.month && data.today) {
         state.month = data.today.slice(0, 7);
@@ -407,18 +423,43 @@
     wrap.dataset.populated = "1";
   }
 
+  function markReflectionDirty() {
+    state.reflectionDirty = true;
+    state.reflectionDate = state.date;
+    const stamp = $("#refSavedStamp");
+    if (stamp) {
+      stamp.textContent = "미저장 변경 있음";
+      stamp.classList.add("dirty");
+    }
+  }
+
   // --- Report Data & Overview ---
-  async function loadReport() {
+  async function loadReport(opts = {}) {
+    const { preserveDraft = false } = opts;
     if (!state.date) return;
     try {
       const data = await api(`/api/report?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`);
       state.report = data;
-      state.selectedSessionIds.clear();
+      const keepSelection = preserveDraft && state.selectedSessionIds.size > 0;
+      if (keepSelection) {
+        const validIds = new Set((data.timeline || []).map((s) => s.id));
+        Array.from(state.selectedSessionIds).forEach((id) => {
+          if (!validIds.has(id)) state.selectedSessionIds.delete(id);
+        });
+      } else {
+        state.selectedSessionIds.clear();
+      }
       renderLastWork(data.last_work, data.last_work_dismissed);
       renderMorningBrief(data.morning_brief);
       renderOverview(data.analysis);
-      renderReflection(data.reflection);
-      renderTimeline(data.timeline);
+      if (!(preserveDraft && state.reflectionDirty && state.reflectionDate === state.date)) {
+        renderReflection(data.reflection);
+      }
+      if (!keepSelection) {
+        renderTimeline(data.timeline);
+      } else {
+        updateBatchBar();
+      }
       if (state.view === "mail") {
         loadEmailPreview();
       }
@@ -654,11 +695,11 @@
         `).join("")
       : (d.offline_activities?.length ? "" : '<div class="card-sub">기록된 PC 주요 작업이 없습니다.</div>');
 
-    // Offline Activities
-    const offs = d.offline_activities || [];
-    $("#mDetailOffline").innerHTML = offs.map((o) => `
-      <span class="offline-chip">${esc(o.kind || "업무")} · ${esc(o.title || "")} (${intOrZero(o.minutes)}분)</span>
-    `).join("");
+    // Offline Activities (editable in Calendar view)
+    state.calDiaryOffline = Array.isArray(d.offline_activities)
+      ? d.offline_activities.map((o) => ({ ...o }))
+      : [];
+    renderCalOfflineChips();
 
     // Inline Diary Editor
     $$("#calMoodRow .cal-mood-btn").forEach((b) => {
@@ -666,6 +707,24 @@
     });
     $("#calDoneWell").value = d.done_well || "";
     $("#calTomorrowFirst").value = d.tomorrow_first || "";
+  }
+
+  function renderCalOfflineChips() {
+    const wrap = $("#mDetailOffline");
+    if (!wrap) return;
+    const offs = state.calDiaryOffline || [];
+    wrap.innerHTML = offs.map((o, idx) => `
+      <span class="offline-chip">
+        <span>${esc(o.kind || "업무")} · ${esc(o.title || "")} (${intOrZero(o.minutes)}분)</span>
+        <button type="button" class="btn-cal-del-off" data-idx="${idx}" aria-label="삭제">×</button>
+      </span>
+    `).join("");
+    $$(".btn-cal-del-off").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.calDiaryOffline.splice(Number(btn.dataset.idx), 1);
+        renderCalOfflineChips();
+      });
+    });
   }
 
   function intOrZero(v) {
@@ -681,10 +740,14 @@
       tomorrow_first: r.tomorrow_first || "",
       offline_activities: Array.isArray(r.offline_activities) ? [...r.offline_activities] : [],
     };
+    state.reflectionDirty = false;
+    state.reflectionDate = state.date;
     $$("#moodRow .mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
     $("#refDoneWell").value = state.reflection.done_well;
     $("#refTomorrowFirst").value = state.reflection.tomorrow_first;
-    $("#refSavedStamp").textContent = r.updated_at ? `저장됨 ${r.updated_at.slice(11, 16)}` : "";
+    const stamp = $("#refSavedStamp");
+    stamp.textContent = r.updated_at ? `저장됨 ${r.updated_at.slice(11, 16)}` : "";
+    stamp.classList.remove("dirty");
     renderOfflineChips();
   }
 
@@ -705,6 +768,7 @@
     $$(".btn-del-off").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.reflection.offline_activities.splice(Number(btn.dataset.idx), 1);
+        markReflectionDirty();
         renderOfflineChips();
       });
     });
@@ -717,6 +781,7 @@
       method: "PUT",
       body: JSON.stringify(state.reflection),
     });
+    state.reflectionDirty = false;
     renderReflection(res.reflection);
     showToast("오늘의 셀프 회고를 저장했습니다.");
     await loadReport();
@@ -765,6 +830,9 @@
       };
       col.addEventListener("mouseenter", inspect);
       col.addEventListener("click", inspect);
+      col.addEventListener("dblclick", () => {
+        if (h.active_sec > 0) jumpToHourTimeline(h.hour);
+      });
       ribbon.appendChild(col);
     });
 
@@ -772,11 +840,23 @@
     if (target) updateRibbonInspector(target);
   }
 
+  function jumpToHourTimeline(hour) {
+    state.timelineHourFilter = Number(hour);
+    switchView("timeline");
+    renderTimeline(state.report?.timeline || []);
+  }
+
   function updateRibbonInspector(h) {
     $("#inspHour").textContent = `${String(h.hour).padStart(2, "0")}:00 ~ ${String((h.hour + 1) % 24).padStart(2, "0")}:00`;
+    const jumpBtn = $("#btnInspectHourTimeline");
     if (!h.active_sec) {
       $("#inspText").textContent = "이 시간대에는 기록된 PC 작업이 없습니다.";
+      if (jumpBtn) jumpBtn.classList.add("hidden");
       return;
+    }
+    if (jumpBtn) {
+      jumpBtn.dataset.hour = String(h.hour);
+      jumpBtn.classList.remove("hidden");
     }
     const segDesc = (h.segments || [])
       .slice(0, 3)
@@ -900,15 +980,35 @@
     $("#batchCountLabel").textContent = `${count}건 선택됨`;
   }
 
+  function sessionOverlapsHour(s, hour) {
+    const startH = Number(String(s.start_time || "").slice(0, 2));
+    const endH = Number(String(s.end_time || "").slice(0, 2));
+    if (Number.isNaN(startH) || Number.isNaN(endH)) return true;
+    if (startH <= endH) return hour >= startH && hour <= endH;
+    return hour >= startH || hour <= endH;
+  }
+
   function renderTimeline(timeline) {
     const body = $("#timelineBody");
     const q = ($("#timelineSearch").value || "").trim().toLowerCase();
     const catFilter = $("#timelineCatFilter").value;
     const showIdle = $("#chkShowIdle").checked;
+    const hourFilter = state.timelineHourFilter;
+
+    const hourPill = $("#timelineHourPill");
+    if (hourPill) {
+      if (hourFilter !== null && hourFilter !== undefined) {
+        $("#timelineHourPillText").textContent = `${String(hourFilter).padStart(2, "0")}:00~${String((hourFilter + 1) % 24).padStart(2, "0")}:00`;
+        hourPill.classList.remove("hidden");
+      } else {
+        hourPill.classList.add("hidden");
+      }
+    }
 
     const filtered = (timeline || []).filter((s) => {
       if (!showIdle && s.is_idle) return false;
       if (catFilter && s.category !== catFilter) return false;
+      if (hourFilter !== null && hourFilter !== undefined && !sessionOverlapsHour(s, hourFilter)) return false;
       if (q) {
         const hay = `${s.app_display} ${s.app_name} ${s.work_item} ${s.window_title} ${s.category}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -1014,6 +1114,8 @@
       );
       $("#worklogModalTitle").textContent = data.title || "업무일지 초안";
       $("#worklogContent").value = data.content || "";
+      const printView = $("#worklogPrintView");
+      if (printView) printView.textContent = data.content || "";
       state.worklogFilename = data.filename || "workpulse_worklog.txt";
     } catch (err) {
       showToast(err.message, true);
@@ -1061,6 +1163,8 @@
     $("#privRetentionDays").value = String(s.privacy?.retention_days ?? 0);
     $("#privApps").value = (s.privacy?.excluded_apps || []).join("\n");
     $("#privKeywords").value = (s.privacy?.excluded_keywords || []).join("\n");
+    const maskKwEl = $("#privMaskKeywords");
+    if (maskKwEl) maskKwEl.value = (s.privacy?.mask_only_keywords || []).join("\n");
 
     // AI (Opt-in Ollama)
     const ai = s.ai || {};
@@ -1315,6 +1419,8 @@
     state.date = newDate;
     $("#datePicker").value = newDate;
     state.selectedHour = null;
+    state.timelineHourFilter = null;
+    state.reflectionDirty = false;
     loadReport();
   }
 
@@ -1387,7 +1493,40 @@
     a.click();
     URL.revokeObjectURL(url);
   });
-  $("#btnWorklogPrint").addEventListener("click", () => window.print());
+  $("#btnWorklogPrint").addEventListener("click", () => {
+    const printView = $("#worklogPrintView");
+    if (printView) printView.textContent = $("#worklogContent").value;
+    window.print();
+  });
+  $("#worklogContent").addEventListener("input", () => {
+    const printView = $("#worklogPrintView");
+    if (printView) printView.textContent = $("#worklogContent").value;
+  });
+
+  // Modal Escape key & backdrop click close
+  ["#ruleModal", "#focusModal", "#worklogModal"].forEach((sel) => {
+    const backdrop = $(sel);
+    backdrop?.addEventListener("click", (e) => {
+      if (e.target === backdrop) backdrop.classList.add("hidden");
+    });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    ["#ruleModal", "#focusModal", "#worklogModal"].forEach((sel) => {
+      const el = $(sel);
+      if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
+    });
+  });
+
+  // 24h ribbon -> timeline hour filter jump
+  $("#btnInspectHourTimeline")?.addEventListener("click", (e) => {
+    const h = e.currentTarget.dataset.hour;
+    if (h !== undefined && h !== "") jumpToHourTimeline(Number(h));
+  });
+  $("#btnClearHourFilter")?.addEventListener("click", () => {
+    state.timelineHourFilter = null;
+    renderTimeline(state.report?.timeline || []);
+  });
 
   $("#btnExportCsv").addEventListener("click", () => {
     window.location.href = `/api/export/csv?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`;
@@ -1553,10 +1692,13 @@
       const m = Number(btn.dataset.mood);
       state.reflection.mood = state.reflection.mood === m ? 0 : m;
       $$("#moodRow .mood-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.mood) === state.reflection.mood));
+      markReflectionDirty();
     });
   });
+  $("#refDoneWell").addEventListener("input", markReflectionDirty);
+  $("#refTomorrowFirst").addEventListener("input", markReflectionDirty);
 
-  // Calendar inline diary mood & save
+  // Calendar inline diary mood, offline activities & save
   $$("#calMoodRow .cal-mood-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = Number(btn.dataset.calMood);
@@ -1565,6 +1707,20 @@
         b.classList.toggle("active", Number(b.dataset.calMood) === state.calDiaryMood);
       });
     });
+  });
+
+  $("#btnCalAddOffline")?.addEventListener("click", () => {
+    if (!state.selectedMonthDayObj) return;
+    const title = $("#calOffTitle").value.trim();
+    const minutes = Math.max(1, Number($("#calOffMinutes").value) || 0);
+    const kind = $("#calOffKind").value;
+    if (!title) {
+      showToast("오프라인 업무 내용을 입력해 주세요.", true);
+      return;
+    }
+    state.calDiaryOffline.push({ kind, title, minutes });
+    $("#calOffTitle").value = "";
+    renderCalOfflineChips();
   });
 
   $("#btnCalSaveDiary").addEventListener("click", async () => {
@@ -1577,7 +1733,7 @@
           mood: state.calDiaryMood,
           done_well: $("#calDoneWell").value.trim(),
           tomorrow_first: $("#calTomorrowFirst").value.trim(),
-          offline_activities: d.offline_activities || [],
+          offline_activities: state.calDiaryOffline || [],
         }),
       });
       showToast(`${d.date_str} 일기·회고를 저장했습니다.`);
@@ -1597,6 +1753,7 @@
         title: btn.dataset.title,
         minutes: Number(btn.dataset.min) || 30,
       });
+      markReflectionDirty();
       renderOfflineChips();
     });
   });
@@ -1611,6 +1768,7 @@
     }
     state.reflection.offline_activities.push({ kind, title, minutes });
     $("#offTitle").value = "";
+    markReflectionDirty();
     renderOfflineChips();
   });
 
@@ -1819,6 +1977,7 @@
             retention_days: Number($("#privRetentionDays").value) || 0,
             excluded_apps: splitList($("#privApps").value),
             excluded_keywords: splitList($("#privKeywords").value),
+            mask_only_keywords: splitList($("#privMaskKeywords")?.value || ""),
           },
         }),
       });
@@ -2052,7 +2211,7 @@
       if (state.view === "overview" || state.view === "timeline") {
         const activeId = document.activeElement?.id || "";
         if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle"].includes(activeId)) {
-          loadReport();
+          loadReport({ preserveDraft: true });
         }
       }
     }, 20000);

@@ -61,6 +61,15 @@ def sanitize_activity(
         if kw and kw in title_lower:
             return True, app_clean, "[민감 창 보호됨]"
 
+    mask_only_keywords = [
+        str(k).strip().lower()
+        for k in (privacy.get("mask_only_keywords") or [])
+        if str(k).strip()
+    ]
+    for kw in mask_only_keywords:
+        if kw and kw in title_lower:
+            return False, app_clean, "[민감 문서 보호됨]"
+
     if not tracking.get("record_window_titles", True):
         return False, app_clean, ""
 

@@ -102,6 +102,8 @@ APP_DISPLAY_MAP: Dict[str, Tuple[str, str]] = {
     "cmd.exe": ("명령 프롬프트", "개발·자동화"),
     "githubdesktop.exe": ("GitHub Desktop", "개발·자동화"),
     "postman.exe": ("Postman", "개발·자동화"),
+    "herdr-app.exe": ("Herdr", "개발·자동화"),
+    "claude.exe": ("Claude", "개발·자동화"),
     # 브라우저
     "chrome.exe": ("Chrome", "자료 조사·웹"),
     "msedge.exe": ("Microsoft Edge", "자료 조사·웹"),
@@ -109,7 +111,7 @@ APP_DISPLAY_MAP: Dict[str, Tuple[str, str]] = {
     "firefox.exe": ("Firefox", "자료 조사·웹"),
     "brave.exe": ("Brave", "자료 조사·웹"),
     "arc.exe": ("Arc", "자료 조사·웹"),
-    # 파일 정리·PDF·기타
+    # 파일 정리·PDF·로컬 업무 도구
     "explorer.exe": ("파일 탐색기", "파일 정리·기타"),
     "acrobat.exe": ("Adobe Acrobat", "파일 정리·기타"),
     "acrord32.exe": ("Acrobat Reader", "파일 정리·기타"),
@@ -117,11 +119,46 @@ APP_DISPLAY_MAP: Dict[str, Tuple[str, str]] = {
     "sumatrapdf.exe": ("SumatraPDF", "파일 정리·기타"),
     "alpdf.exe": ("알PDF", "파일 정리·기타"),
     "bandizip.exe": ("반디집", "파일 정리·기타"),
+    "fileconverter.exe": ("파일 변환기", "파일 정리·기타"),
     "piishield.exe": ("PII 쉴드", "행정·업무 시스템"),
+    "local-approval.exe": ("전자결재", "행정·업무 시스템"),
+    "case-assistant.exe": ("사례관리 비서실", "행정·업무 시스템"),
+    "사례관리 비서실.exe": ("사례관리 비서실", "행정·업무 시스템"),
+    "local-document-editor.exe": ("일잘랩오피스", "문서·기안 작성"),
+    "일잘랩오피스.exe": ("일잘랩오피스", "문서·기안 작성"),
+    "jamovi.exe": ("jamovi", "표·예산·데이터"),
+    "parkcapture.exe": ("박주임 캡쳐", "프레젠테이션·디자인"),
     "workpulse.exe": ("워크펄스", "파일 정리·기타"),
 }
 
 BROWSER_APPS = {"chrome.exe", "msedge.exe", "whale.exe", "firefox.exe", "brave.exe", "arc.exe"}
+
+# 서비스·플랫폼 식별자 우선 매칭 (예: "2026 사업계획서 - Gmail"이 문서가 아닌 소통·메일로 정확히 분류되도록)
+TITLE_SERVICE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
+    ("행정·업무 시스템", (
+        "희망이음", "사회보장정보", "행복e음", "정부24", "복지로", "홈택스",
+        "4대보험", "나라장터", "보탬e", "e나라도움", "사회복지시설정보",
+    )),
+    ("소통·메일·협업", (
+        "gmail", "네이버 메일", "다음 메일", "한메일", "outlook", "받은편지함", "편지쓰기",
+        "google meet", "google calendar", "slack", "microsoft teams", "zoom", "카카오톡", "잔디",
+    )),
+    ("표·예산·데이터", (
+        "google sheets", "google 스프레드시트", ".xlsx", ".xls", ".csv",
+    )),
+    ("문서·기안 작성", (
+        "google docs", "google 문서", "notion", ".hwpx", ".hwp", ".docx", ".doc", ".md",
+        "티스토리", "네이버 블로그",
+    )),
+    ("프레젠테이션·디자인", (
+        "canva", "미리캔버스", "figma", "망고보드", "google slides", "google 프레젠테이션",
+        ".pptx", "유튜브 스튜디오", "capcut",
+    )),
+    ("개발·자동화", (
+        "github", "apps script", "visual studio", "localhost", "127.0.0.1",
+        "chatgpt", "claude", "gemini", "stack overflow", "cloudflare", "vercel", "supabase",
+    )),
+]
 
 TITLE_CATEGORY_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
     ("행정·업무 시스템", (
@@ -210,6 +247,9 @@ def classify_activity(
 
     is_browser = app_low in BROWSER_APPS
     if is_browser or app_low in {"explorer.exe", "acrord32.exe", "acrobat.exe", "localpdf.exe"}:
+        for cat, keywords in TITLE_SERVICE_KEYWORDS:
+            if any(kw in title_low for kw in keywords):
+                return app_display, cat, work_item
         for cat, keywords in TITLE_CATEGORY_KEYWORDS:
             if any(kw in title_low for kw in keywords):
                 return app_display, cat, work_item
@@ -217,6 +257,9 @@ def classify_activity(
     if app_low in APP_DISPLAY_MAP:
         return app_display, APP_DISPLAY_MAP[app_low][1], work_item
 
+    for cat, keywords in TITLE_SERVICE_KEYWORDS:
+        if any(kw in title_low for kw in keywords):
+            return app_display, cat, work_item
     for cat, keywords in TITLE_CATEGORY_KEYWORDS:
         if any(kw in title_low for kw in keywords):
             return app_display, cat, work_item

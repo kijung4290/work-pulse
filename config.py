@@ -164,6 +164,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
             "시크릿",
             "Incognito",
         ],
+        "mask_only_keywords": [],
     },
     "nudges": {
         "morning_brief_notify": True,
