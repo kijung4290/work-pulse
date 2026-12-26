@@ -496,6 +496,14 @@ class ActivityTracker:
 
                 raw_app, raw_title = get_foreground_window_info()
                 if not raw_app:
+                    FOCUS.tick(
+                        elapsed_sec=elapsed,
+                        category="",
+                        is_idle=False,
+                        cfg=cfg,
+                        notify_cb=self._notify,
+                        now=now,
+                    )
                     continue
 
                 is_excluded, safe_app, safe_title = sanitize_activity(raw_app, raw_title, cfg)

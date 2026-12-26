@@ -68,7 +68,9 @@ class TrayController:
                 until = f" ~{snap['paused_until_text']}" if snap.get("paused_until_text") else ""
                 self._icon.title = f"워크펄스 v{VERSION} (일시정지{until})"
             elif focusing:
-                self._icon.title = f"워크펄스 v{VERSION} (집중 세션 진행 중)"
+                fsnap = FOCUS.snapshot()
+                rem_min = max(1, int(round((fsnap.get("remaining_sec") or 0) / 60.0)))
+                self._icon.title = f"워크펄스 v{VERSION} (집중 약 {rem_min}분 남음)"
             else:
                 self._icon.title = f"워크펄스 v{VERSION} (업무 기록 중)"
             self._icon.update_menu()

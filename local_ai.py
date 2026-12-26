@@ -76,6 +76,23 @@ def build_ai_prompt(analysis: Dict[str, Any], reflection: Dict[str, Any], scope:
         f"{o.get('kind', '')} {mask_pii_text(o.get('title', ''))}({o.get('minutes', 0)}분)"
         for o in (reflection.get("offline_activities") or [])
     )
+    tasks = reflection.get("today_tasks") or []
+    tasks_summary = ""
+    if tasks:
+        done_n = sum(1 for t in tasks if t.get("done"))
+        sample = ", ".join(
+            f"{'✓' if t.get('done') else '□'}{mask_pii_text(str(t.get('text') or ''))}"
+            for t in tasks[:5]
+        )
+        tasks_summary = f"{done_n}/{len(tasks)} 완료 ({sample})"
+    drivers = ", ".join(
+        f"{d['label']}({d['count']}회, 평균 {d['avg_stay_text']})"
+        for d in (analysis.get("interruption_drivers") or [])[:3]
+    )
+    webs = ", ".join(
+        f"{w['service']}({w['duration_text']})"
+        for w in (analysis.get("web_services") or [])[:3]
+    )
 
     return f"""당신은 직장인의 하루를 따뜻하고 차분하게 돌아보도록 돕는 개인 업무 코치입니다.
 감시하거나 평가하는 말투는 절대 쓰지 말고, 다정하고 실용적인 한국어로 3단락(① 흐름 요약, ② 잘 지켜낸 점, ③ 내일 가볍게 시도해볼 1가지)으로 정리해 주세요. 전체 분량은 350자 내외로 간결하게 작성하세요.
@@ -84,9 +101,12 @@ def build_ai_prompt(analysis: Dict[str, Any], reflection: Dict[str, Any], scope:
 [총 PC 작업] {analysis.get('total_active_text')} / 오프라인 업무 {gc.get('offline_total_text', '0분')} (목표 달성률 {gc.get('goal_progress_pct', 0)}%)
 [몰입 리듬] {rh.get('rhythm_grade')} / 깊은 집중(20분+) {rh.get('deep_work_text')} / 시간당 전환 {rh.get('switches_per_hour')}회 / 골든타임 {rh.get('golden_hour_text')}
 [업무 유형] {cats or '없음'}
+[주요 웹 서비스] {webs or '없음'}
+[핵심 업무 전환 요인] {drivers or '특이사항 없음'}
 [프로젝트 태그] {tags or '없음'}
 [주요 작업]
 {works or '- 기록 없음'}
+[핵심 할 일] {tasks_summary or '미등록'}
 [오프라인 업무] {offline or '없음'}
 [사용자 셀프 회고] 잘한 점: {ref_done or '미입력'} / 내일 먼저 할 일: {ref_next or '미입력'}
 """

@@ -700,6 +700,15 @@
         `).join("")
       : (d.offline_activities?.length ? "" : '<div class="card-sub">기록된 PC 주요 작업이 없습니다.</div>');
 
+    // Today Tasks Checklist summary for selected day
+    const tasksWrap = $("#mDetailTasks");
+    if (tasksWrap) {
+      const tks = d.today_tasks || [];
+      tasksWrap.innerHTML = tks.map((t) => `
+        <span class="cat-chip">${t.done ? "✓" : "□"} ${esc(t.text || "")}</span>
+      `).join("");
+    }
+
     // Offline Activities (editable in Calendar view)
     state.calDiaryOffline = Array.isArray(d.offline_activities)
       ? d.offline_activities.map((o) => ({ ...o }))
@@ -1141,13 +1150,19 @@
       wrap.innerHTML = '<div class="empty-state">아직 기록된 집중 세션이 없습니다. 상단이나 오른쪽 버튼으로 25분·50분 딥워크를 시작해 보세요.</div>';
       return;
     }
+    const fmtFocusClock = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "-";
+      const m = s.match(/(\d{2}:\d{2})/);
+      return m ? m[1] : s.slice(0, 5);
+    };
     wrap.innerHTML = sessions.slice(0, 15).map((f) => {
       const isDone = Number(f.completed || 0) === 1;
       const badge = isDone
         ? '<span class="focus-badge done">완주</span>'
         : '<span class="focus-badge stopped">중도 종료</span>';
-      const stTime = String(f.started_at || "").slice(11, 16) || "-";
-      const edTime = String(f.ended_at || "").slice(11, 16) || "-";
+      const stTime = fmtFocusClock(f.started_at);
+      const edTime = fmtFocusClock(f.ended_at);
       const datePrefix = state.scope === "weekly" && f.date_str ? `${f.date_str.slice(5)} ` : "";
       const distTxt = Number(f.distractions || 0) > 0 ? `방해 ${f.distractions}회` : "방해 없음";
       return `
@@ -2820,6 +2835,12 @@
         const total = Math.max(1, (state.focus.planned_min || 25) * 60);
         state.focus.progress_pct = Math.min(100, (state.focus.elapsed_sec / total) * 100);
         renderFocusWidget(state.focus);
+        if (state.focus.remaining_sec === 0) {
+          setTimeout(async () => {
+            await refreshStatus();
+            await loadReport({ preserveDraft: true });
+          }, 800);
+        }
       }
     }, 1000);
 

@@ -1001,13 +1001,13 @@ def test_v14_wave4_csrf_protection_and_release_consistency():
     client = TestClient(app)
 
     # 1) 버전 정합성 확인 (updates.py == /api/status == index.html 치환)
-    assert VERSION == "1.4.0"
+    assert VERSION >= "1.4.0"
     r_st = client.get("/api/status")
     assert r_st.status_code == 200
-    assert r_st.json()["version"] == "1.4.0"
+    assert r_st.json()["version"] == VERSION
     r_idx = client.get("/")
     assert r_idx.status_code == 200
-    assert "v1.4.0" in r_idx.text
+    assert f"v{VERSION}" in r_idx.text
     assert "__VERSION__" not in r_idx.text
 
     # 2) Wave 1~3 신규 변경 API들도 외부 출처(CSRF) 요청을 모두 403으로 차단
@@ -1016,5 +1016,83 @@ def test_v14_wave4_csrf_protection_and_release_consistency():
     assert client.post("/api/reflection/2026-11-20/carryover", headers=evil).status_code == 403
     assert client.delete("/api/focus/999999", headers=evil).status_code == 403
     assert client.post("/api/system/vacuum", headers=evil).status_code == 403
+
+
+def test_v141_reliability_caching_date_validation_and_ai_prompt():
+    import time
+    from focus import FOCUS
+    from local_ai import build_ai_prompt
+
+    client = TestClient(app)
+
+    # 1) 잘못된 날짜 형식(YYYY-MM-DD 외) 400 방어 검증
+    assert client.get("/api/reflection/not-a-date").status_code == 400
+    assert client.put("/api/reflection/2026-99-99/tasks", json={"tasks": []}).status_code == 400
+    assert client.post("/api/reflection/bad-date/carryover").status_code == 400
+    assert client.delete("/api/sessions/20261120").status_code == 400
+
+    # 2) custom_rules / custom_categories 캐시 히트 및 변경 시 즉시 무효화 검증
+    r1 = STORE.list_custom_rules()
+    assert STORE._rules_cache is not None
+    added = STORE.add_custom_rule("title", "캐시검증키워드_v141", "개발·자동화", "테스트")
+    assert STORE._rules_cache is None
+    r2 = STORE.list_custom_rules()
+    assert any(x["id"] == added["id"] for x in r2)
+    assert STORE.delete_custom_rule(added["id"]) is True
+    assert STORE._rules_cache is None
+    assert not any(x["id"] == added["id"] for x in STORE.list_custom_rules())
+
+    c_added = STORE.add_custom_category("캐시테스트유형", "#0EA5E9", "임시")
+    assert STORE._cats_cache is None
+    assert any(c["name"] == "캐시테스트유형" for c in STORE.list_custom_categories())
+    assert STORE.delete_custom_category(c_added["name"]) is True
+    assert STORE._cats_cache is None
+    assert not any(c["name"] == "캐시테스트유형" for c in STORE.list_custom_categories())
+
+    # 3) FocusManager 락 해제 후 콜백 호출 및 snapshot 만료 시 상태 변경 콜백 발송 검증
+    cb_events: list[str] = []
+
+    def _safe_cb():
+        # 콜백 내부에서 FOCUS.is_active()를 재진입 호출해도 데드락이 없어야 함
+        cb_events.append(f"active={FOCUS.is_active()}")
+
+    FOCUS.set_state_change_callback(_safe_cb)
+    try:
+        FOCUS.start(minutes=1, label="만료 콜백 테스트")
+        FOCUS._ends_ts = time.time() - 5  # 즉시 만료 시뮬레이션
+        snap = FOCUS.snapshot()
+        assert snap["active"] is False
+        assert any(e == "active=False" for e in cb_events)
+    finally:
+        FOCUS.set_state_change_callback(None)
+
+    # 4) 월간 캘린더에 today_tasks 포함 & 로컬 AI 프롬프트에 v1.4 신호 포함 확인
+    day = "2026-10-15"
+    STORE.save_today_tasks(day, [{"id": "m1", "text": "캘린더 할 일 연동 테스트", "done": True}])
+    r_mon = client.get("/api/monthly?month=2026-10")
+    assert r_mon.status_code == 200
+    d_obj = next(d for d in r_mon.json()["monthly"]["days"] if d["date_str"] == day)
+    assert any(t["text"] == "캘린더 할 일 연동 테스트" for t in d_obj["today_tasks"])
+
+    prompt = build_ai_prompt(
+        {
+            "start_date": day,
+            "end_date": day,
+            "total_active_text": "3시간",
+            "goal_check": {"offline_total_text": "0분", "goal_progress_pct": 75.0},
+            "rhythm": {"rhythm_grade": "안정적 흐름", "deep_work_text": "1시간", "switches_per_hour": 6.0, "golden_hour_text": "10:00 ~ 11:00"},
+            "categories": [],
+            "tags": [],
+            "top_work_items": [],
+            "interruption_drivers": [{"label": "카카오톡", "count": 3, "avg_stay_text": "1분"}],
+            "web_services": [{"service": "희망이음", "duration_text": "40분"}],
+        },
+        {"today_tasks": [{"text": "민감 010-1234-5678 확인", "done": True}], "done_well": "", "tomorrow_first": "", "offline_activities": []},
+    )
+    assert "카카오톡(3회" in prompt
+    assert "희망이음(40분)" in prompt
+    assert "[연락처 보호]" in prompt
+    assert "010-1234-5678" not in prompt
+
 
 

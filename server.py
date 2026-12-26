@@ -371,15 +371,25 @@ def api_search_reflections(
     return {"ok": True, "query": q, "count": len(items), "items": items}
 
 
+def _validate_date_str(date_str: str) -> str:
+    clean = (date_str or "").strip()
+    try:
+        datetime.strptime(clean, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).")
+    return clean
+
+
 @app.get("/api/reflection/{date_str}")
 def api_get_reflection(date_str: str) -> Dict[str, Any]:
-    return {"ok": True, "reflection": STORE.get_reflection(date_str)}
+    return {"ok": True, "reflection": STORE.get_reflection(_validate_date_str(date_str))}
 
 
 @app.put("/api/reflection/{date_str}")
 def api_save_reflection(date_str: str, body: ReflectionReq) -> Dict[str, Any]:
+    valid_date = _validate_date_str(date_str)
     saved = STORE.save_reflection(
-        date_str=date_str,
+        date_str=valid_date,
         mood=body.mood,
         done_well=body.done_well,
         tomorrow_first=body.tomorrow_first,
@@ -393,18 +403,18 @@ def api_save_reflection(date_str: str, body: ReflectionReq) -> Dict[str, Any]:
 
 @app.put("/api/reflection/{date_str}/tasks")
 def api_save_today_tasks(date_str: str, body: TodayTasksReq) -> Dict[str, Any]:
-    saved = STORE.save_today_tasks(date_str, body.tasks)
+    saved = STORE.save_today_tasks(_validate_date_str(date_str), body.tasks)
     return {"ok": True, "reflection": saved}
 
 
 @app.post("/api/reflection/{date_str}/carryover")
 def api_carryover_tasks(date_str: str) -> Dict[str, Any]:
-    return STORE.carryover_tasks(date_str)
+    return STORE.carryover_tasks(_validate_date_str(date_str))
 
 
 @app.post("/api/reflection/{source_date}/next-action-done")
 def api_toggle_next_action_done(source_date: str, body: NextActionDoneReq) -> Dict[str, Any]:
-    saved = STORE.set_tomorrow_first_done(source_date, body.done)
+    saved = STORE.set_tomorrow_first_done(_validate_date_str(source_date), body.done)
     return {"ok": True, "reflection": saved}
 
 
@@ -453,7 +463,7 @@ def api_batch_category_sessions(body: BatchCategoryReq) -> Dict[str, Any]:
 
 @app.delete("/api/sessions/{date_str}")
 def api_clear_date(date_str: str) -> Dict[str, Any]:
-    deleted = STORE.clear_date(date_str)
+    deleted = STORE.clear_date(_validate_date_str(date_str))
     return {"ok": True, "deleted": deleted}
 
 

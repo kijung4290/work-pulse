@@ -112,6 +112,10 @@ class FocusManager:
     ) -> Optional[str]:
         """트래커 루프에서 주기적으로 호출되어 완료 및 비핵심 창 방해 감지를 수행한다."""
         cur = now or time.time()
+        notify_payload: Optional[tuple[str, str]] = None
+        emit_change = False
+        result_msg: Optional[str] = None
+
         with self._lock:
             if not self._active:
                 return None
@@ -121,39 +125,42 @@ class FocusManager:
                 label = self._label
                 planned = self._planned_min
                 self._stop_locked(completed=True, now=cur)
-                msg = f"「{label}」 {planned}분 집중 세션을 마쳤어요! 수고하셨습니다."
-                if notify_cb:
-                    notify_cb("워크펄스 집중 완료", msg)
-                self._emit_state_change()
-                return msg
+                result_msg = f"「{label}」 {planned}분 집중 세션을 마쳤어요! 수고하셨습니다."
+                notify_payload = ("워크펄스 집중 완료", result_msg)
+                emit_change = True
+            else:
+                # 2) 방해 감지 (핵심 카테고리가 아닌 창에 설정 시간 이상 머물 때)
+                nudges = cfg.get("nudges") or {}
+                if not nudges.get("focus_distraction_enabled", True) or is_idle:
+                    self._non_core_streak_sec = 0
+                else:
+                    core_cats = set(
+                        (cfg.get("goals") or {}).get("core_categories")
+                        or ["문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"]
+                    )
+                    if category in core_cats or category in ("보호 제외", ""):
+                        self._non_core_streak_sec = 0
+                    else:
+                        threshold = max(15, int(nudges.get("focus_distraction_seconds", 60)))
+                        self._non_core_streak_sec += max(1, int(elapsed_sec))
+                        if self._non_core_streak_sec >= threshold and (cur - self._last_nudge_ts) >= 300:
+                            self._distractions += 1
+                            self._non_core_streak_sec = 0
+                            self._last_nudge_ts = cur
+                            rem_min = max(1, int(round((self._ends_ts - cur) / 60.0)))
+                            result_msg = (
+                                f"집중 세션 진행 중이에요(남은 시간 약 {rem_min}분). "
+                                f"「{self._label}」 흐름으로 돌아가 볼까요?"
+                            )
+                            self._last_nudge_msg = result_msg
+                            notify_payload = ("워크펄스 집중 넛지", result_msg)
 
-            # 2) 방해 감지 (핵심 카테고리가 아닌 창에 설정 시간 이상 머물 때)
-            nudges = cfg.get("nudges") or {}
-            if not nudges.get("focus_distraction_enabled", True) or is_idle:
-                self._non_core_streak_sec = 0
-                return None
-
-            core_cats = set(
-                (cfg.get("goals") or {}).get("core_categories")
-                or ["문서·기안 작성", "표·예산·데이터", "행정·업무 시스템", "개발·자동화"]
-            )
-            if category in core_cats or category in ("보호 제외", ""):
-                self._non_core_streak_sec = 0
-                return None
-
-            threshold = max(15, int(nudges.get("focus_distraction_seconds", 60)))
-            self._non_core_streak_sec += max(1, int(elapsed_sec))
-            if self._non_core_streak_sec >= threshold and (cur - self._last_nudge_ts) >= 300:
-                self._distractions += 1
-                self._non_core_streak_sec = 0
-                self._last_nudge_ts = cur
-                rem_min = max(1, int(round((self._ends_ts - cur) / 60.0)))
-                msg = f"집중 세션 진행 중이에요(남은 시간 약 {rem_min}분). 「{self._label}」 흐름으로 돌아가 볼까요?"
-                self._last_nudge_msg = msg
-                if notify_cb:
-                    notify_cb("워크펄스 집중 넛지", msg)
-                return msg
-            return None
+        # 외부 콜백(알림·트레이 갱신)은 락 해제 후 호출해 데드락을 방지
+        if notify_payload and notify_cb:
+            notify_cb(notify_payload[0], notify_payload[1])
+        if emit_change:
+            self._emit_state_change()
+        return result_msg
 
     def clear_messages(self) -> None:
         with self._lock:
@@ -163,9 +170,11 @@ class FocusManager:
     def snapshot(self) -> Dict[str, Any]:
         now = time.time()
         today = datetime.now().strftime("%Y-%m-%d")
+        expired_now = False
         with self._lock:
             if self._active and now >= self._ends_ts:
                 self._stop_locked(completed=True, now=now)
+                expired_now = True
 
             if self._active:
                 total_sec = max(1, self._planned_min * 60)
@@ -181,7 +190,7 @@ class FocusManager:
             completed_count = sum(1 for s in sessions_today if s.get("completed"))
             today_sec = sum(int(s.get("actual_sec") or 0) for s in sessions_today)
 
-            return {
+            snap = {
                 "active": self._active,
                 "label": self._label,
                 "planned_min": self._planned_min,
@@ -196,6 +205,9 @@ class FocusManager:
                 "today_focus_min": int(round(today_sec / 60.0)),
                 "today_sessions": sessions_today[:10],
             }
+        if expired_now:
+            self._emit_state_change()
+        return snap
 
 
 FOCUS = FocusManager()

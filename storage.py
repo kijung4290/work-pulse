@@ -34,7 +34,14 @@ class ActivityStore:
     def __init__(self, db_path: Optional[Path] = None) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
+        self._rules_cache: Optional[Tuple[str, List[Dict[str, Any]]]] = None
+        self._cats_cache: Optional[Tuple[str, List[Dict[str, Any]]]] = None
         self._init_db()
+
+    def _invalidate_config_caches(self) -> None:
+        with self._lock:
+            self._rules_cache = None
+            self._cats_cache = None
 
     @property
     def db_path(self) -> Path:
@@ -57,6 +64,7 @@ class ActivityStore:
             conn.close()
 
     def _init_db(self) -> None:
+        self._invalidate_config_caches()
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
@@ -698,11 +706,17 @@ class ActivityStore:
     # --- 사용자 정의 분류 규칙 ---
 
     def list_custom_rules(self) -> List[Dict[str, Any]]:
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, match_type, pattern, category, label, created_at FROM custom_rules ORDER BY id DESC"
-            ).fetchall()
-            return [dict(r) for r in rows]
+        db_key = str(self.db_path)
+        with self._lock:
+            if self._rules_cache is not None and self._rules_cache[0] == db_key:
+                return [dict(r) for r in self._rules_cache[1]]
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, match_type, pattern, category, label, created_at FROM custom_rules ORDER BY id DESC"
+                ).fetchall()
+                data = [dict(r) for r in rows]
+            self._rules_cache = (db_key, data)
+            return [dict(r) for r in data]
 
     def add_custom_rule(self, match_type: str, pattern: str, category: str, label: str = "") -> Dict[str, Any]:
         mtype = "app" if match_type == "app" else "title"
@@ -736,32 +750,40 @@ class ActivityStore:
                 "SELECT id, match_type, pattern, category, label, created_at FROM custom_rules WHERE id = ?",
                 (rule_id,),
             ).fetchone()
+            self._rules_cache = None
             return dict(row)
 
     def delete_custom_rule(self, rule_id: int) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM custom_rules WHERE id = ?", (rule_id,))
+            self._rules_cache = None
             return cur.rowcount > 0
 
     # --- 사용자 정의 카테고리 ---
 
     def list_custom_categories(self) -> List[Dict[str, Any]]:
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, name, color, description, created_at FROM custom_categories ORDER BY id ASC"
-            ).fetchall()
-            return [
-                {
-                    "id": r["name"],
-                    "db_id": r["id"],
-                    "name": r["name"],
-                    "color": r["color"],
-                    "desc": r["description"],
-                    "is_custom": True,
-                    "created_at": r["created_at"],
-                }
-                for r in rows
-            ]
+        db_key = str(self.db_path)
+        with self._lock:
+            if self._cats_cache is not None and self._cats_cache[0] == db_key:
+                return [dict(c) for c in self._cats_cache[1]]
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, name, color, description, created_at FROM custom_categories ORDER BY id ASC"
+                ).fetchall()
+                data = [
+                    {
+                        "id": r["name"],
+                        "db_id": r["id"],
+                        "name": r["name"],
+                        "color": r["color"],
+                        "desc": r["description"],
+                        "is_custom": True,
+                        "created_at": r["created_at"],
+                    }
+                    for r in rows
+                ]
+            self._cats_cache = (db_key, data)
+            return [dict(c) for c in data]
 
     def add_custom_category(self, name: str, color: str = "#2563EB", description: str = "") -> Dict[str, Any]:
         clean_name = (name or "").strip()[:30]
@@ -783,6 +805,7 @@ class ActivityStore:
                 db_id = int(cur.lastrowid)
             except sqlite3.IntegrityError:
                 raise ValueError(f"이미 존재하는 카테고리 이름입니다: {clean_name}")
+            self._cats_cache = None
             return {
                 "id": clean_name,
                 "db_id": db_id,
@@ -796,6 +819,7 @@ class ActivityStore:
     def delete_custom_category(self, name: str) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM custom_categories WHERE name = ?", ((name or "").strip(),))
+            self._cats_cache = None
             return cur.rowcount > 0
 
     # --- 프로젝트 #태그 규칙 ---

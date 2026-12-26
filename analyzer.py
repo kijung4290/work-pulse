@@ -1392,6 +1392,7 @@ def analyze_month(
 
         ref = ref_map.get(dstr) or {}
         offline_list = list(ref.get("offline_activities") or [])
+        today_tasks = list(ref.get("today_tasks") or [])
         offline_min = sum(max(0, int(x.get("minutes") or 0)) for x in offline_list)
         total_work_sec = active_sec + offline_min * 60
         goal_pct = round(min(150.0, (total_work_sec / max(1, daily_goal_sec)) * 100.0), 1)
@@ -1402,7 +1403,7 @@ def analyze_month(
         tomorrow_first = str(ref.get("tomorrow_first") or "")
         tomorrow_first_done = bool(ref.get("tomorrow_first_done", False))
         has_diary = bool(done_well.strip() or tomorrow_first.strip())
-        has_ref = bool(mood or has_diary or offline_min > 0)
+        has_ref = bool(mood or has_diary or offline_min > 0 or today_tasks)
 
         if total_work_sec <= 0:
             level = 0
@@ -1470,6 +1471,7 @@ def analyze_month(
             "active_text": format_duration_ko(active_sec) if active_sec else "0분",
             "offline_min": offline_min,
             "offline_activities": offline_list,
+            "today_tasks": today_tasks,
             "total_work_sec": total_work_sec,
             "total_work_text": format_duration_ko(total_work_sec) if total_work_sec else "기록 없음",
             "goal_progress_pct": goal_pct,
