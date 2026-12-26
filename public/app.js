@@ -123,6 +123,7 @@
     });
     if (viewName === "trends") {
       loadMonthly();
+      if (state.trendsMode === "feed") loadDiaryFeed();
     } else if (viewName === "mail") {
       loadEmailPreview();
       loadMailLogs();
@@ -131,6 +132,7 @@
       loadRules();
       loadTagsConfig();
       renderCustomCategoriesList();
+      loadDbStats();
     }
   }
 
@@ -1661,6 +1663,130 @@
       loadMonthly();
     }
   });
+  $("#btnPrintMonthReport").addEventListener("click", () => {
+    const m = state.month || (state.today ? state.today.slice(0, 7) : "");
+    window.open(`/api/export/report-html?scope=monthly&month=${encodeURIComponent(m)}`, "_blank", "noopener");
+  });
+
+  // --- Wave 3: Calendar Diary Feed Mode & Full Reflection Keyword Search ---
+  function setTrendsMode(mode) {
+    state.trendsMode = mode === "feed" ? "feed" : "calendar";
+    const isFeed = state.trendsMode === "feed";
+    $("#btnTrendsModeCal").classList.toggle("active", !isFeed);
+    $("#btnTrendsModeFeed").classList.toggle("active", isFeed);
+    $("#diaryFeedPane").classList.toggle("hidden", !isFeed);
+    $("#trendsCalendarGridWrap").classList.toggle("hidden", isFeed);
+    $("#trendsBottomWrap").classList.toggle("hidden", isFeed);
+    if (isFeed) loadDiaryFeed();
+  }
+
+  let diarySearchTimer = null;
+  async function loadDiaryFeed(queryOverride = null) {
+    const q = queryOverride !== null ? queryOverride : ($("#diarySearchInput")?.value || "").trim();
+    const clearBtn = $("#btnDiarySearchClear");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+    try {
+      const res = await api(`/api/reflections/search?q=${encodeURIComponent(q)}&limit=80`);
+      const items = res.items || [];
+      $("#diaryFeedTitle").textContent = q ? `"${q}" 회고 · 일기 검색 결과` : "일기장 모아보기";
+      $("#diaryFeedMeta").textContent = q
+        ? `키워드 "${q}"와 일치하는 과거 기록 ${items.length}건을 찾았습니다.`
+        : `저장된 전체 과거 일기 · 회고 기록 ${items.length}건 (최신순)`;
+      renderDiaryFeed(items, q);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  const FEED_MOOD_LABELS = { 1: "1 지침", 2: "2 버거움", 3: "3 무난", 4: "4 만족", 5: "5 최고" };
+  function renderDiaryFeed(items, query = "") {
+    const wrap = $("#diaryFeedList");
+    if (!items || !items.length) {
+      wrap.innerHTML = query
+        ? `<div class="empty-state">"${esc(query)}"에 일치하는 일기·회고 기록이 없습니다.</div>`
+        : '<div class="empty-state">아직 작성된 일기·회고 기록이 없습니다. 오늘의 셀프 회고나 달력에서 첫 일기를 남겨보세요.</div>';
+      return;
+    }
+    wrap.innerHTML = items.map((r) => {
+      const moodBadge = r.mood
+        ? `<span class="cal-mood">${esc(FEED_MOOD_LABELS[r.mood] || `${r.mood}점`)}</span>`
+        : "";
+      const workPill = r.total_work_sec > 0
+        ? `<span class="cal-stat-pill mono">총 ${esc(r.total_work_text)}</span>`
+        : "";
+      const tasks = r.today_tasks || [];
+      const doneCnt = tasks.filter((t) => t.done).length;
+      const tasksChip = tasks.length
+        ? `<span class="cat-chip">할 일 ${doneCnt}/${tasks.length} 완료</span>`
+        : "";
+      const offChips = (r.offline_activities || []).map(
+        (o) => `<span class="cat-chip">${esc(o.kind || "업무")} · ${esc(o.title || "")} (${o.minutes}분)</span>`
+      ).join("");
+      const bodyHtml = r.done_well
+        ? `<div class="diary-feed-body">${esc(r.done_well)}</div>`
+        : '<div class="card-sub">작성된 한 줄 일기가 없습니다.</div>';
+      const nextHtml = r.tomorrow_first
+        ? `<div class="diary-feed-next">다음 날 먼저 할 일: ${esc(r.tomorrow_first)}</div>`
+        : "";
+      const taskPreview = tasks.length
+        ? `<div class="diary-feed-tags">${tasksChip}${tasks.slice(0, 4).map((t) => `<span class="cat-chip">${t.done ? "✓" : "□"} ${esc(t.text)}</span>`).join("")}</div>`
+        : "";
+      const offPreview = offChips ? `<div class="diary-feed-tags">${offChips}</div>` : "";
+      return `
+        <div class="diary-feed-card">
+          <div class="diary-feed-head">
+            <span class="diary-feed-date mono">${esc(r.date_str)}</span>
+            <div class="row-actions">${workPill}${moodBadge}</div>
+          </div>
+          ${bodyHtml}
+          ${nextHtml}
+          ${taskPreview}
+          ${offPreview}
+          <div class="diary-feed-foot">
+            <button type="button" class="btn-soft-sm btn-feed-open-cal" data-date="${esc(r.date_str)}">달력에서 편집</button>
+            <button type="button" class="btn-link-xs btn-feed-open-day" data-date="${esc(r.date_str)}">이날 대시보드 →</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    $$(".btn-feed-open-cal").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset.date;
+        if (!d) return;
+        state.month = d.slice(0, 7);
+        state.selectedMonthDay = d;
+        setTrendsMode("calendar");
+        loadMonthly();
+      });
+    });
+    $$(".btn-feed-open-day").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset.date;
+        if (!d) return;
+        state.scope = "daily";
+        $$(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "daily"));
+        setDateAndReload(d);
+        switchView("overview");
+      });
+    });
+  }
+
+  $("#btnTrendsModeCal").addEventListener("click", () => setTrendsMode("calendar"));
+  $("#btnTrendsModeFeed").addEventListener("click", () => setTrendsMode("feed"));
+  $("#diarySearchInput").addEventListener("input", () => {
+    const q = ($("#diarySearchInput").value || "").trim();
+    if (q && state.trendsMode !== "feed") {
+      setTrendsMode("feed");
+    }
+    clearTimeout(diarySearchTimer);
+    diarySearchTimer = setTimeout(() => loadDiaryFeed(q), 220);
+  });
+  $("#btnDiarySearchClear").addEventListener("click", () => {
+    $("#diarySearchInput").value = "";
+    loadDiaryFeed("");
+  });
+
   $("#btnJumpToDay").addEventListener("click", (e) => {
     const d = e.currentTarget.dataset.date;
     if (!d) return;
@@ -1731,6 +1857,14 @@
   $("#btnClearHourFilter")?.addEventListener("click", () => {
     state.timelineHourFilter = null;
     renderTimeline(state.report?.timeline || []);
+  });
+
+  $("#btnPrintReport").addEventListener("click", () => {
+    window.open(
+      `/api/export/report-html?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`,
+      "_blank",
+      "noopener"
+    );
   });
 
   $("#btnExportCsv").addEventListener("click", () => {
@@ -2294,8 +2428,47 @@
       await refreshStatus();
       await loadSettings();
       await loadReport();
+      await loadDbStats();
     } catch (err) {
       showToast(err.message, true);
+    }
+  });
+
+  // DB Health Stats & VACUUM
+  async function loadDbStats() {
+    try {
+      const res = await api("/api/system/db-stats");
+      const st = res.stats || {};
+      $("#dbStatSize").textContent = st.db_size_text || "-";
+      $("#dbStatDays").textContent = `${st.total_days ?? 0}일`;
+      $("#dbStatSessions").textContent = `${Number(st.total_sessions || 0).toLocaleString()}건`;
+      $("#dbStatRefs").textContent = `${st.total_reflections ?? 0} / ${st.total_focus_sessions ?? 0}건`;
+      $("#dbStatRange").textContent = st.oldest_date
+        ? `보관 기간: ${st.oldest_date} ~ ${st.newest_date} (WAL ${st.wal_size_text || "0 B"})`
+        : "아직 저장된 활동 기록이 없습니다.";
+    } catch {
+      // ignore
+    }
+  }
+
+  $("#btnRefreshDbStats").addEventListener("click", async () => {
+    await loadDbStats();
+    showToast("데이터베이스 상태를 새로고침했습니다.");
+  });
+
+  $("#btnVacuumDb").addEventListener("click", async () => {
+    const btn = $("#btnVacuumDb");
+    btn.disabled = true;
+    btn.textContent = "최적화 중…";
+    try {
+      const res = await api("/api/system/vacuum", { method: "POST" });
+      await loadDbStats();
+      showToast(`DB 최적화 완료 (${res.before_text} → ${res.after_text}, ${res.saved_text} 절약)`);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "DB 최적화 (VACUUM)";
     }
   });
 
@@ -2492,6 +2665,28 @@
         sub: "단축키 T",
         keys: "today 오늘",
         run: () => { if (state.today) setDateAndReload(state.today); },
+      },
+      {
+        title: "인쇄 / PDF 정식 리포트 열기",
+        sub: "현재 기간 A4 인쇄·PDF 저장용 리포트",
+        keys: "print pdf report 인쇄 리포트 보고서",
+        run: () => {
+          window.open(
+            `/api/export/report-html?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`,
+            "_blank",
+            "noopener"
+          );
+        },
+      },
+      {
+        title: "일기장 모아보기 · 전체 회고 검색",
+        sub: "과거 일기·할 일·오프라인 업무 통합 검색",
+        keys: "diary search feed 일기 회고 검색 모아보기",
+        run: () => {
+          switchView("trends");
+          setTrendsMode("feed");
+          setTimeout(() => $("#diarySearchInput")?.focus(), 200);
+        },
       },
       {
         title: "CSV 기록 내보내기",

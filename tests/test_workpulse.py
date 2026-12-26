@@ -915,3 +915,82 @@ def test_v14_wave2_interruption_drivers_web_services_and_focus_history():
     assert fsum2["completion_rate_pct"] == 100.0
     assert len(r_rep3.json()["focus_sessions"]) == 1
     assert r_rep3.json()["focus_sessions"][0]["id"] == f1["id"]
+
+
+def test_v14_wave3_midnight_split_reflection_search_print_report_and_vacuum():
+    client = TestClient(app)
+
+    # 1) 자정(00:00:00) 경계를 넘는 세션 자동 날짜 분할 검증
+    day_before = "2026-10-31"
+    day_after = "2026-11-01"
+    STORE.clear_date(day_before)
+    STORE.clear_date(day_after)
+
+    start_ts = datetime(2026, 10, 31, 23, 55, 0).timestamp()
+    STORE.record_sample(
+        ts=start_ts,
+        duration_sec=600,  # 23:55 ~ 00:05 (전날 300초 + 다음날 300초)
+        app_name="Hwp.exe",
+        app_display="한컴오피스 한글",
+        window_title="야간_보고서.hwpx",
+        work_item="야간_보고서.hwpx",
+        category="문서·기안 작성",
+        active_input_sec=400,
+    )
+    s_before = STORE.get_sessions(day_before, day_before, include_idle=False)
+    s_after = STORE.get_sessions(day_after, day_after, include_idle=False)
+    assert len(s_before) == 1 and s_before[0]["duration_sec"] == 300
+    assert len(s_after) == 1 and s_after[0]["duration_sec"] == 300
+    assert s_before[0]["active_input_sec"] + s_after[0]["active_input_sec"] == 400
+
+    # 2) 전체 과거 회고·일기장 키워드 검색 API 검증
+    STORE.save_reflection(
+        date_str=day_before,
+        mood=4,
+        done_well="야간 사업계획서 마감을 깔끔히 끝냈다.",
+        tomorrow_first="예산 승인 결재 올리기",
+        offline_activities=[{"kind": "회의", "title": "지역사회보장협의체 간담회", "minutes": 45}],
+        today_tasks=[{"id": "k1", "text": "특수키워드_결산검토", "done": True}],
+    )
+    r_all = client.get("/api/reflections/search")
+    assert r_all.status_code == 200 and r_all.json()["count"] >= 1
+
+    r_kw1 = client.get("/api/reflections/search?q=지역사회보장협의체")
+    assert r_kw1.status_code == 200
+    assert any(it["date_str"] == day_before for it in r_kw1.json()["items"])
+
+    r_kw2 = client.get("/api/reflections/search?q=특수키워드_결산검토")
+    assert r_kw2.status_code == 200
+    assert any(it["date_str"] == day_before for it in r_kw2.json()["items"])
+
+    # 3) 인쇄/PDF용 독립형 HTML 리포트 내보내기 (일간 / 주간 / 월간)
+    r_daily = client.get(f"/api/export/report-html?date={day_before}&scope=daily")
+    assert r_daily.status_code == 200
+    assert "text/html" in r_daily.headers.get("content-type", "")
+    assert "야간_보고서.hwpx" in r_daily.text
+    assert "특수키워드_결산검토" in r_daily.text
+    assert "@media print" in r_daily.text
+
+    r_weekly = client.get(f"/api/export/report-html?date={day_after}&scope=weekly")
+    assert r_weekly.status_code == 200
+    assert "주간(최근 7일) 업무 리포트" in r_weekly.text
+
+    r_monthly = client.get("/api/export/report-html?scope=monthly&month=2026-10")
+    assert r_monthly.status_code == 200
+    assert "2026년 10월 월간 업무 리포트" in r_monthly.text
+
+    # 4) DB 용량/건강 통계 및 VACUUM 최적화 API 검증
+    r_stats = client.get("/api/system/db-stats")
+    assert r_stats.status_code == 200
+    st = r_stats.json()["stats"]
+    assert st["db_bytes"] > 0
+    assert st["total_sessions"] >= 2
+    assert st["total_reflections"] >= 1
+
+    r_vac = client.post("/api/system/vacuum")
+    assert r_vac.status_code == 200
+    vac = r_vac.json()
+    assert vac["ok"] is True
+    assert vac["after_bytes"] > 0
+    assert vac["stats"]["total_sessions"] >= 2
+

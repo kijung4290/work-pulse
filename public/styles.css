@@ -2652,3 +2652,148 @@ html, body {
     align-items: flex-start;
   }
 }
+
+/* Wave 3 (v1.4.0): Diary Feed, Full Reflection Search & DB Health/VACUUM */
+.trends-toolbar {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.diary-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 240px;
+  max-width: 460px;
+}
+
+.diary-search-box .text-input {
+  flex: 1;
+}
+
+.diary-feed-pane {
+  margin-top: 16px;
+}
+
+.diary-feed-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.diary-feed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 15px 16px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.diary-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diary-feed-date {
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.diary-feed-body {
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diary-feed-next {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--pulse-soft);
+  color: var(--pulse);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.diary-feed-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.diary-feed-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  margin-top: auto;
+}
+
+.db-health-box {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.db-health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.db-health-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.db-stat-cell {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.db-stat-cell span {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.db-stat-cell strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+@media (max-width: 900px) {
+  .diary-feed-list {
+    grid-template-columns: 1fr;
+  }
+  .db-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+

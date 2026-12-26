@@ -24,7 +24,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from analyzer import analyze_month, build_worklog_draft, get_all_categories, summarize_focus_sessions
+from analyzer import (
+    analyze_month,
+    build_printable_report_html,
+    build_worklog_draft,
+    get_all_categories,
+    summarize_focus_sessions,
+)
 from autostart import is_autostart_enabled, set_autostart
 from config import SETTINGS, get_data_dir
 from focus import FOCUS
@@ -266,6 +272,57 @@ def api_export_worklog(
     return {"ok": True, **draft}
 
 
+@app.get("/api/export/report-html", response_class=HTMLResponse)
+def api_export_report_html(
+    date: Optional[str] = Query(default=None),
+    scope: str = Query(default="daily"),
+    month: Optional[str] = Query(default=None),
+) -> HTMLResponse:
+    cfg = SETTINGS.get()
+    sc = (scope or "daily").strip().lower()
+    if sc == "monthly":
+        now = datetime.now()
+        raw_m = (month or (date[:7] if date and len(date) >= 7 else "")).strip()
+        if raw_m:
+            try:
+                parts = raw_m.split("-")
+                year, mon = int(parts[0]), int(parts[1])
+                if not (2000 <= year <= 2100 and 1 <= mon <= 12):
+                    raise ValueError
+            except Exception:
+                raise HTTPException(status_code=400, detail="월 형식이 올바르지 않습니다 (YYYY-MM).")
+        else:
+            year, mon = now.year, now.month
+        _, _, sessions, ref_map, focus_list = STORE.get_month_bundle(year, mon)
+        monthly = analyze_month(
+            year,
+            mon,
+            sessions,
+            ref_map,
+            focus_list,
+            goals=cfg.get("goals"),
+            custom_categories=STORE.list_custom_categories(),
+        )
+        html_doc = build_printable_report_html(monthly, None, cfg, scope="monthly")
+        return HTMLResponse(content=html_doc)
+
+    target = date or datetime.now().strftime("%Y-%m-%d")
+    use_scope = "weekly" if sc == "weekly" else "daily"
+    try:
+        analysis, reflection, _ = build_context_analysis(scope=use_scope, target_date=target, cfg=cfg)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).")
+    focus_list = STORE.list_focus_sessions(analysis["start_date"], analysis["end_date"])
+    html_doc = build_printable_report_html(
+        analysis,
+        reflection,
+        cfg,
+        scope=use_scope,
+        focus_summary=summarize_focus_sessions(focus_list),
+    )
+    return HTMLResponse(content=html_doc)
+
+
 @app.get("/api/report/email-preview")
 def api_email_preview(
     date: Optional[str] = Query(default=None),
@@ -303,6 +360,15 @@ class TodayTasksReq(BaseModel):
 
 class NextActionDoneReq(BaseModel):
     done: bool
+
+
+@app.get("/api/reflections/search")
+def api_search_reflections(
+    q: str = Query(default=""),
+    limit: int = Query(default=80, ge=1, le=300),
+) -> Dict[str, Any]:
+    items = STORE.search_reflections(query=q, limit=limit)
+    return {"ok": True, "query": q, "count": len(items), "items": items}
 
 
 @app.get("/api/reflection/{date_str}")
@@ -701,6 +767,19 @@ def api_updates_install() -> Dict[str, Any]:
         return {"ok": True, "updater": UPDATER.start_install()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/system/db-stats")
+def api_system_db_stats() -> Dict[str, Any]:
+    return {"ok": True, "stats": STORE.get_db_stats()}
+
+
+@app.post("/api/system/vacuum")
+def api_system_vacuum() -> Dict[str, Any]:
+    try:
+        return STORE.vacuum_db()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"DB 최적화 중 오류가 발생했습니다: {exc}")
 
 
 @app.post("/api/app/quit")

@@ -131,6 +131,7 @@
         <div class="topbar-actions">
           <button class="btn-soft-sm mono" id="btnOpenCmdPalette" type="button" title="빠른 명령 (Ctrl+K)">⌘K 빠른 실행</button>
           <button class="btn-secondary btn-sm" id="btnOpenWorklog" type="button">업무일지 초안</button>
+          <button class="btn-secondary btn-sm" id="btnPrintReport" type="button" title="인쇄 및 PDF 저장용 리포트">인쇄 / PDF</button>
           <button class="btn-secondary btn-sm" id="btnExportCsv" type="button">CSV 내보내기</button>
           <button class="btn-primary btn-sm" id="btnQuickSendMail" type="button">내 메일로 지금 받기</button>
         </div>
@@ -470,6 +471,7 @@
               <strong class="mono" id="monthLabelChip">-</strong>
               <button type="button" class="icon-btn" id="btnNextMonth" aria-label="다음 달">›</button>
               <button type="button" class="btn-soft-sm" id="btnThisMonth">이번 달</button>
+              <button type="button" class="btn-secondary btn-sm" id="btnPrintMonthReport">월간 인쇄/PDF</button>
             </div>
           </div>
 
@@ -495,10 +497,32 @@
               <div class="kpi-foot" id="mKpiActiveDays">기록된 날 -일</div>
             </div>
           </div>
+
+          <div class="trends-toolbar">
+            <div class="pill-tabs" role="tablist" aria-label="달력·일기장 보기 전환">
+              <button type="button" class="pill-tab active" id="btnTrendsModeCal" data-trends-mode="calendar">캘린더 보기</button>
+              <button type="button" class="pill-tab" id="btnTrendsModeFeed" data-trends-mode="feed">일기장 모아보기</button>
+            </div>
+            <div class="diary-search-box">
+              <input type="search" id="diarySearchInput" class="text-input" placeholder="전체 과거 일기 · 회고 · 할 일 · 오프라인 업무 키워드 검색…">
+              <button type="button" class="btn-soft-sm hidden" id="btnDiarySearchClear">초기화</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Diary Feed & Full Search Results Pane -->
+        <article class="card diary-feed-pane hidden" id="diaryFeedPane">
+          <div class="card-head">
+            <div>
+              <h2 id="diaryFeedTitle">일기장 모아보기</h2>
+              <p class="card-sub" id="diaryFeedMeta">저장된 모든 과거 회고와 일기를 최신순으로 살펴보고 검색할 수 있습니다.</p>
+            </div>
+          </div>
+          <div class="diary-feed-list" id="diaryFeedList"></div>
         </article>
 
         <!-- Main Calendar + Selected Day Record & Diary Panel -->
-        <div class="trends-grid">
+        <div class="trends-grid" id="trendsCalendarGridWrap">
           <article class="card">
             <div class="card-head">
               <div>
@@ -581,7 +605,7 @@
         </div>
 
         <!-- Bottom Row: Weekly Flow + Correlation Insights -->
-        <div class="trends-bottom">
+        <div class="trends-bottom" id="trendsBottomWrap">
           <article class="card">
             <div class="card-head">
               <div>
@@ -1107,6 +1131,25 @@
                 <label class="btn-secondary" for="inputRestoreBackup" style="cursor:pointer;">ZIP 백업에서 복원</label>
                 <input type="file" id="inputRestoreBackup" accept=".zip" class="hidden">
                 <span class="card-sub">※ 기본 백업에는 메일 비밀번호가 포함되지 않아 안전합니다.</span>
+              </div>
+
+              <div class="db-health-box" id="dbHealthBox">
+                <div class="db-health-head">
+                  <div>
+                    <strong style="font-size:13px;">로컬 데이터베이스 건강 상태 · 용량 최적화</strong>
+                    <div class="card-sub mono" id="dbStatRange">기록 기간을 불러오는 중…</div>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn-soft-sm" id="btnRefreshDbStats">새로고침</button>
+                    <button type="button" class="btn-secondary btn-sm" id="btnVacuumDb">DB 최적화 (VACUUM)</button>
+                  </div>
+                </div>
+                <div class="db-health-grid">
+                  <div class="db-stat-cell"><span>DB 파일 용량</span><strong class="mono" id="dbStatSize">-</strong></div>
+                  <div class="db-stat-cell"><span>기록된 날</span><strong class="mono" id="dbStatDays">-</strong></div>
+                  <div class="db-stat-cell"><span>누적 활동 세션</span><strong class="mono" id="dbStatSessions">-</strong></div>
+                  <div class="db-stat-cell"><span>회고 · 집중세션</span><strong class="mono" id="dbStatRefs">-</strong></div>
+                </div>
               </div>
             </article>
 

@@ -1563,3 +1563,289 @@ def analyze_month(
         "insights": insights[:4],
     }
 
+
+def build_printable_report_html(
+    data: Dict[str, Any],
+    reflection: Optional[Dict[str, Any]],
+    settings: Dict[str, Any],
+    *,
+    scope: str = "daily",
+    focus_summary: Optional[Dict[str, Any]] = None,
+) -> str:
+    """브라우저 인쇄 및 PDF 저장(Ctrl+P)에 최적화된 독립형 HTML 리포트를 생성한다."""
+    import html as _html
+
+    esc = _html.escape
+    profile = settings.get("profile") or {}
+    who = " · ".join(
+        x for x in [str(profile.get("department") or "").strip(), str(profile.get("user_name") or "").strip()] if x
+    ) or "나의 업무 기록"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    common_css = """
+    <style>
+      @page { size: A4; margin: 14mm 14mm; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; padding: 24px 16px 48px;
+        background: #F1F5F9; color: #0F172A;
+        font-family: 'Pretendard','Malgun Gothic','Apple SD Gothic Neo',sans-serif;
+        line-height: 1.55; -webkit-print-color-adjust: exact; print-color-adjust: exact;
+      }
+      .toolbar {
+        max-width: 820px; margin: 0 auto 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+        background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 10px 16px;
+      }
+      .toolbar-hint { font-size: 12.5px; color: #475569; }
+      .toolbar-btns { display: flex; gap: 8px; }
+      .btn {
+        border: 1px solid #CBD5E1; background: #FFFFFF; color: #0F172A; border-radius: 8px;
+        padding: 7px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
+      }
+      .btn-primary { background: #1D4ED8; border-color: #1D4ED8; color: #FFFFFF; }
+      .sheet {
+        max-width: 820px; margin: 0 auto; background: #FFFFFF; border: 1px solid #E2E8F0;
+        border-radius: 16px; padding: 28px 32px; box-shadow: 0 4px 18px rgba(15,23,42,0.06);
+      }
+      .doc-head {
+        display: flex; justify-content: space-between; align-items: flex-end; gap: 16px;
+        padding-bottom: 16px; border-bottom: 2px solid #0F172A; margin-bottom: 20px;
+      }
+      .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; color: #1D4ED8; text-transform: uppercase; }
+      h1 { margin: 4px 0 0; font-size: 22px; line-height: 1.3; }
+      .meta { text-align: right; font-size: 12px; color: #475569; }
+      .hero {
+        background: #F8FAFC; border: 1px solid #E2E8F0; border-left: 4px solid #1D4ED8;
+        border-radius: 10px; padding: 14px 16px; margin-bottom: 18px;
+      }
+      .hero-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+      .hero ul { margin: 6px 0 0 18px; padding: 0; font-size: 13px; color: #334155; }
+      .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
+      .kpi { border: 1px solid #E2E8F0; border-radius: 10px; padding: 11px 12px; background: #F8FAFC; }
+      .kpi-lbl { font-size: 11px; color: #475569; font-weight: 700; }
+      .kpi-val { font-size: 18px; font-weight: 800; color: #0F172A; margin-top: 3px; }
+      .kpi-sub { font-size: 11px; color: #64748B; margin-top: 2px; }
+      .sec { margin-top: 20px; break-inside: avoid; }
+      .sec-title { font-size: 14.5px; font-weight: 800; color: #0F172A; margin: 0 0 10px; padding-bottom: 5px; border-bottom: 1px solid #E2E8F0; }
+      .bar-row { margin-bottom: 9px; }
+      .bar-top { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 3px; }
+      .bar-track { height: 7px; background: #E2E8F0; border-radius: 999px; overflow: hidden; }
+      .bar-fill { height: 7px; border-radius: 999px; }
+      .bar-sub { font-size: 11px; color: #64748B; margin-top: 2px; }
+      .hourly-strip { display: flex; align-items: flex-end; gap: 3px; height: 74px; padding: 8px 6px 4px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; }
+      .h-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+      .h-bar { width: 100%; max-width: 18px; border-radius: 3px 3px 1px 1px; }
+      .h-lbl { font-size: 9px; color: #64748B; margin-top: 3px; }
+      table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+      th, td { padding: 7px 8px; border-bottom: 1px solid #E2E8F0; text-align: left; }
+      th { background: #F8FAFC; font-size: 11.5px; color: #475569; font-weight: 700; }
+      td.num, th.num { text-align: right; white-space: nowrap; }
+      .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #EEF2FF; color: #3730A3; margin: 2px 4px 2px 0; }
+      .ref-box { background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 10px; padding: 14px 16px; font-size: 13px; }
+      .ref-box h3 { margin: 0 0 6px; font-size: 13px; color: #065F46; }
+      .task-ul { list-style: none; padding: 0; margin: 4px 0 8px; }
+      .task-ul li { margin: 2px 0; font-size: 12.5px; }
+      .foot { margin-top: 24px; padding-top: 12px; border-top: 1px solid #E2E8F0; font-size: 11px; color: #64748B; display: flex; justify-content: space-between; }
+      @media print {
+        body { background: #FFFFFF; padding: 0; }
+        .toolbar { display: none !important; }
+        .sheet { border: none; box-shadow: none; padding: 0; max-width: 100%; border-radius: 0; }
+      }
+    </style>
+    """
+
+    if scope == "monthly":
+        s = data.get("summary") or {}
+        title_str = f"{data.get('label', '')} 월간 업무 리포트"
+        weeks_rows = "".join(
+            f"<tr><td>{esc(w['label'])}</td><td class='num'>{w['active_days']}일</td>"
+            f"<td class='num'><strong>{esc(w['work_text'])}</strong></td>"
+            f"<td class='num'>{esc(w['deep_text'])}</td><td class='num'>{w['avg_core_pct']}%</td>"
+            f"<td class='num'>{w['avg_mood'] if w.get('avg_mood') is not None else '-'}</td></tr>"
+            for w in (data.get("weekly_trend") or [])
+        ) or "<tr><td colspan='6'>이번 달 기록이 없습니다.</td></tr>"
+
+        ins_lis = "".join(f"<li>{esc(i)}</li>" for i in (data.get("insights") or []))
+        day_rows = ""
+        for d in (data.get("days") or []):
+            if d.get("total_work_sec", 0) <= 0 and not d.get("has_reflection"):
+                continue
+            memo = (d.get("done_well") or "").strip() or (d.get("top_work_items")[0]["work_item"] if d.get("top_work_items") else "-")
+            mood_txt = f"{d['mood']}점" if d.get("mood") else "-"
+            day_rows += (
+                f"<tr><td>{esc(d['date_str'])}</td><td class='num'><strong>{esc(d['total_work_text'])}</strong></td>"
+                f"<td class='num'>{d.get('core_ratio_pct', 0)}%</td><td class='num'>{esc(mood_txt)}</td>"
+                f"<td>{esc(memo[:80])}</td></tr>"
+            )
+        if not day_rows:
+            day_rows = "<tr><td colspan='5'>기록된 날짜가 없습니다.</td></tr>"
+
+        body_html = f"""
+        <div class="doc-head">
+          <div>
+            <div class="eyebrow">WorkPulse · Monthly Self-Reflection Report</div>
+            <h1>{esc(title_str)}</h1>
+          </div>
+          <div class="meta"><div>{esc(who)}</div><div>출력 시각: {esc(now_str)}</div></div>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-lbl">이번 달 총 업무</div><div class="kpi-val">{esc(s.get('total_work_text', '0분'))}</div><div class="kpi-sub">깊은 집중 {esc(s.get('total_deep_text', '0분'))}</div></div>
+          <div class="kpi"><div class="kpi-lbl">목표 달성일</div><div class="kpi-val">{s.get('goal_met_days', 0)}일</div><div class="kpi-sub">최장 연속 {s.get('best_streak', 0)}일</div></div>
+          <div class="kpi"><div class="kpi-lbl">평균 컨디션</div><div class="kpi-val">{s['avg_mood'] if s.get('avg_mood') is not None else '-'} / 5</div><div class="kpi-sub">회고 작성 {s.get('reflection_days', 0)}일</div></div>
+          <div class="kpi"><div class="kpi-lbl">집중 세션 완료</div><div class="kpi-val">{s.get('focus_completed_total', 0)}회</div><div class="kpi-sub">기록된 날 {s.get('active_days', 0)}일</div></div>
+        </div>
+        <div class="hero">
+          <div class="hero-title">월간 컨디션 · 몰입 패턴 요약</div>
+          <ul>{ins_lis}</ul>
+        </div>
+        <div class="sec">
+          <h2 class="sec-title">주차별 업무 흐름</h2>
+          <table><thead><tr><th>주차</th><th class="num">기록일</th><th class="num">총 업무</th><th class="num">깊은 집중</th><th class="num">핵심 비중</th><th class="num">평균 컨디션</th></tr></thead><tbody>{weeks_rows}</tbody></table>
+        </div>
+        <div class="sec">
+          <h2 class="sec-title">일자별 기록 · 일기 요약</h2>
+          <table><thead><tr><th style="width:100px;">날짜</th><th class="num" style="width:95px;">총 업무</th><th class="num" style="width:65px;">핵심</th><th class="num" style="width:60px;">컨디션</th><th>주요 작업 · 한 줄 일기</th></tr></thead><tbody>{day_rows}</tbody></table>
+        </div>
+        """
+    else:
+        ref = reflection or {}
+        gc = data.get("goal_check") or {}
+        rh = data.get("rhythm") or {}
+        eng = data.get("engagement") or {}
+        fsum = focus_summary or {}
+        date_label = (
+            data["start_date"]
+            if data["start_date"] == data["end_date"]
+            else f"{data['start_date']} ~ {data['end_date']}"
+        )
+        scope_ko = "주간(최근 7일) 업무 리포트" if scope == "weekly" else "일간 업무 리포트"
+        title_str = f"{date_label} {scope_ko}"
+
+        bullets_li = "".join(f"<li>{esc(b)}</li>" for b in (data.get("summary_bullets") or []))
+        hourly_cols = ""
+        for h in (data.get("hourly") or []):
+            pct = max(4, min(100, int(round((h["active_sec"] / 3600.0) * 100)))) if h["active_sec"] > 0 else 4
+            col = h["dominant_color"] if h["active_sec"] > 0 else "#E2E8F0"
+            hourly_cols += f"<div class='h-col'><div class='h-bar' style='height:{pct}%;background:{esc(col)};'></div><div class='h-lbl'>{h['hour']:02d}</div></div>"
+
+        cat_bars = "".join(
+            f"<div class='bar-row'><div class='bar-top'><strong>{esc(c['category'])}{' [핵심]' if c.get('is_core') else ''}</strong>"
+            f"<span>{esc(c['duration_text'])} ({c['percent']}%)</span></div>"
+            f"<div class='bar-track'><div class='bar-fill' style='width:{max(3, int(round(c['percent'])))}%;background:{esc(c['color'])};'></div></div>"
+            f"{('<div class=\"bar-sub\">' + esc(', '.join(i['title'] for i in c.get('top_items', [])[:3])) + '</div>') if c.get('top_items') else ''}</div>"
+            for c in (data.get("categories") or [])
+        ) or "<p class='bar-sub'>기록된 PC 업무가 없습니다.</p>"
+
+        tags_html = ""
+        if data.get("tags"):
+            tag_pills = "".join(
+                f"<span class='pill'>#{esc(t['tag'])} · {esc(t['duration_text'])} ({t['percent']}%)</span>"
+                for t in data["tags"]
+            )
+            tags_html = f"<div class='sec'><h2 class='sec-title'>프로젝트 #태그별 투입 시간</h2><div>{tag_pills}</div></div>"
+
+        drv_html = ""
+        if data.get("interruption_drivers"):
+            drv_rows = "".join(
+                f"<tr><td><strong>{esc(d['label'])}</strong></td><td>{esc(d['category'])}</td>"
+                f"<td class='num'>{d['count']}회</td><td class='num'>평균 {esc(d['avg_stay_text'])}</td></tr>"
+                for d in data["interruption_drivers"]
+            )
+            drv_html = (
+                "<div class='sec'><h2 class='sec-title'>핵심 업무 중 전환 요인 Top 3</h2>"
+                "<table><thead><tr><th>앱 · 서비스</th><th>유형</th><th class='num'>전환 횟수</th><th class='num'>평균 체류</th></tr></thead>"
+                f"<tbody>{drv_rows}</tbody></table></div>"
+            )
+
+        work_rows = "".join(
+            f"<tr><td>{idx}</td><td><strong>{esc(w['work_item'])}</strong> <span style='color:#64748B;font-size:11px;'>· {esc(w['app_display'])}</span></td>"
+            f"<td>{esc(w['category'])}</td><td class='num'><strong>{esc(w['duration_text'])}</strong></td></tr>"
+            for idx, w in enumerate((data.get("top_work_items") or [])[:10], 1)
+        ) or "<tr><td colspan='4'>주요 작업 기록이 없습니다.</td></tr>"
+
+        ref_blocks = []
+        if ref.get("mood"):
+            ref_blocks.append(f"<div><strong>컨디션·만족도:</strong> {int(ref['mood'])} / 5</div>")
+        if ref.get("today_tasks"):
+            lis = "".join(
+                f"<li>{'✓' if t.get('done') else '□'} {esc(t.get('text', ''))}</li>"
+                for t in ref["today_tasks"]
+            )
+            ref_blocks.append(f"<div><strong>핵심 할 일 체크리스트</strong><ul class='task-ul'>{lis}</ul></div>")
+        if ref.get("done_well"):
+            ref_blocks.append(f"<div style='margin-top:6px;'><strong>오늘 잘한 점 · 한 줄 회고:</strong><br>{esc(ref['done_well']).replace(chr(10), '<br>')}</div>")
+        if ref.get("tomorrow_first"):
+            ref_blocks.append(f"<div style='margin-top:6px;'><strong>내일 가장 먼저 할 일:</strong> {esc(ref['tomorrow_first'])}</div>")
+        if ref.get("offline_activities"):
+            offs = ", ".join(f"[{o.get('kind','업무')}] {o.get('title','')}({int(o.get('minutes',0))}분)" for o in ref["offline_activities"])
+            ref_blocks.append(f"<div style='margin-top:6px;'><strong>오프라인 업무:</strong> {esc(offs)}</div>")
+        ref_html = (
+            f"<div class='sec'><h2 class='sec-title'>셀프 회고 · 할 일 · 오프라인 업무</h2><div class='ref-box'>{''.join(ref_blocks)}</div></div>"
+            if ref_blocks
+            else ""
+        )
+
+        focus_note = f"집중 세션 {fsum.get('completed_count', 0)}/{fsum.get('total_count', 0)} 완주" if fsum.get("total_count") else f"전환 {rh.get('switches_per_hour', 0)}회/h"
+        eng_val = f"{eng['active_input_ratio']}%" if eng.get("active_input_ratio") is not None else "-"
+
+        body_html = f"""
+        <div class="doc-head">
+          <div>
+            <div class="eyebrow">WorkPulse · Self-Reflection Work Report</div>
+            <h1>{esc(title_str)}</h1>
+          </div>
+          <div class="meta"><div>{esc(who)}</div><div>출력 시각: {esc(now_str)}</div></div>
+        </div>
+        <div class="hero">
+          <div class="hero-title">{esc(data.get('summary_headline', ''))}</div>
+          <ul>{bullets_li}</ul>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-lbl">목표 달성률</div><div class="kpi-val">{gc.get('goal_progress_pct', 0)}%</div><div class="kpi-sub">총 {esc(gc.get('total_work_with_offline_text', '0분'))}</div></div>
+          <div class="kpi"><div class="kpi-lbl">몰입 리듬</div><div class="kpi-val">{esc(rh.get('rhythm_grade', '-'))}</div><div class="kpi-sub">깊은 집중 {esc(rh.get('deep_work_text', '0분'))}</div></div>
+          <div class="kpi"><div class="kpi-lbl">골든타임</div><div class="kpi-val" style="font-size:15px;">{esc(rh.get('golden_hour_text', '-'))}</div><div class="kpi-sub">{esc(focus_note)}</div></div>
+          <div class="kpi"><div class="kpi-lbl">적극 편집 비중</div><div class="kpi-val">{esc(eng_val)}</div><div class="kpi-sub">핵심 업무 {gc.get('core_ratio_pct', 0)}%</div></div>
+        </div>
+        <div class="sec">
+          <h2 class="sec-title">24시간 시간대별 집중 흐름</h2>
+          <div class="hourly-strip">{hourly_cols}</div>
+        </div>
+        <div class="sec">
+          <h2 class="sec-title">업무 유형별 시간 분배</h2>
+          {cat_bars}
+        </div>
+        {tags_html}
+        {drv_html}
+        <div class="sec">
+          <h2 class="sec-title">주요 작업 · 문서 Top 10</h2>
+          <table><thead><tr><th style="width:28px;">#</th><th>작업 내용</th><th style="width:130px;">분류</th><th class="num" style="width:85px;">시간</th></tr></thead><tbody>{work_rows}</tbody></table>
+        </div>
+        {ref_html}
+        """
+
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>{esc(title_str)} · 워크펄스(WorkPulse)</title>
+  {common_css}
+</head>
+<body>
+  <div class="toolbar">
+    <span class="toolbar-hint">브라우저 인쇄 대화상자에서 <strong>PDF로 저장</strong>을 선택하면 깔끔한 보고서 파일로 보관할 수 있습니다.</span>
+    <div class="toolbar-btns">
+      <button type="button" class="btn btn-primary" onclick="window.print()">인쇄 / PDF 저장</button>
+      <button type="button" class="btn" onclick="window.close()">닫기</button>
+    </div>
+  </div>
+  <main class="sheet">
+    {body_html}
+    <footer class="foot">
+      <span>워크펄스(WorkPulse) · 100% 로컬 개인 자기 점검 리포트</span>
+      <span>외부 AI 전송 및 키 입력 원문 수집 없음</span>
+    </footer>
+  </main>
+</body>
+</html>
+"""

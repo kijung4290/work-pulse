@@ -183,72 +183,104 @@ class ActivityStore:
         active_input_sec: Optional[int] = None,
         merge_gap_sec: int = 15,
     ) -> int:
-        dt = datetime.fromtimestamp(ts)
-        date_str = dt.strftime("%Y-%m-%d")
         dur = max(1, int(duration_sec))
-        end_ts = ts + dur
         idle_int = 1 if is_idle else 0
         if active_input_sec is None:
-            input_sec = 0 if is_idle else dur
+            total_input_sec = 0 if is_idle else dur
         else:
-            input_sec = 0 if is_idle else max(0, min(dur, int(active_input_sec)))
+            total_input_sec = 0 if is_idle else max(0, min(dur, int(active_input_sec)))
 
+        # 자정(00:00:00) 경계를 넘는 세션은 날짜별(date_str)로 자동 분할 기록
+        slices: List[Tuple[str, float, int]] = []
+        cursor_ts = float(ts)
+        remaining = dur
+        while remaining > 0:
+            cur_dt = datetime.fromtimestamp(cursor_ts)
+            date_str = cur_dt.strftime("%Y-%m-%d")
+            next_midnight = (cur_dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
+            sec_to_midnight = max(1, int(round(next_midnight - cursor_ts)))
+            chunk_dur = min(remaining, sec_to_midnight)
+            slices.append((date_str, cursor_ts, chunk_dur))
+            cursor_ts += chunk_dur
+            remaining -= chunk_dur
+
+        # active_input_sec를 분할 비율에 따라 오차 없이 배분
+        input_allocs: List[int] = []
+        if total_input_sec <= 0:
+            input_allocs = [0] * len(slices)
+        elif len(slices) == 1:
+            input_allocs = [total_input_sec]
+        else:
+            rem_in = total_input_sec
+            for i, (_, _, c_dur) in enumerate(slices):
+                if i == len(slices) - 1:
+                    alloc = max(0, min(c_dur, rem_in))
+                else:
+                    alloc = max(0, min(c_dur, int(round(total_input_sec * (c_dur / dur)))))
+                input_allocs.append(alloc)
+                rem_in -= alloc
+
+        last_row_id = 0
         with self._lock, self._connect() as conn:
-            last = conn.execute(
-                """
-                SELECT id, date_str, start_ts, end_ts, duration_sec, active_input_sec,
-                       app_name, window_title, work_item, category, is_idle
-                FROM activity_sessions
-                ORDER BY id DESC
-                LIMIT 1
-                """
-            ).fetchone()
-
-            if (
-                last is not None
-                and last["date_str"] == date_str
-                and last["app_name"] == app_name
-                and last["work_item"] == work_item
-                and last["category"] == category
-                and last["is_idle"] == idle_int
-                and (ts - float(last["end_ts"])) <= merge_gap_sec
-                and (ts - float(last["end_ts"])) >= -5
-            ):
-                new_end = max(float(last["end_ts"]), end_ts)
-                new_dur = int(last["duration_sec"]) + dur
-                new_input = int(last["active_input_sec"] or 0) + input_sec
-                conn.execute(
+            for (date_str, chunk_ts, chunk_dur), chunk_in in zip(slices, input_allocs):
+                chunk_end = chunk_ts + chunk_dur
+                last = conn.execute(
                     """
-                    UPDATE activity_sessions
-                    SET end_ts = ?, duration_sec = ?, active_input_sec = ?, window_title = ?
-                    WHERE id = ?
-                    """,
-                    (new_end, new_dur, new_input, window_title or last["window_title"], last["id"]),
-                )
-                return int(last["id"])
+                    SELECT id, date_str, start_ts, end_ts, duration_sec, active_input_sec,
+                           app_name, window_title, work_item, category, is_idle
+                    FROM activity_sessions
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """
+                ).fetchone()
 
-            cur = conn.execute(
-                """
-                INSERT INTO activity_sessions (
-                    date_str, start_ts, end_ts, duration_sec, active_input_sec,
-                    app_name, app_display, window_title, work_item, category, is_idle
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    date_str,
-                    ts,
-                    end_ts,
-                    dur,
-                    input_sec,
-                    app_name,
-                    app_display,
-                    window_title,
-                    work_item,
-                    category,
-                    idle_int,
-                ),
-            )
-            return int(cur.lastrowid)
+                if (
+                    last is not None
+                    and last["date_str"] == date_str
+                    and last["app_name"] == app_name
+                    and last["work_item"] == work_item
+                    and last["category"] == category
+                    and last["is_idle"] == idle_int
+                    and (chunk_ts - float(last["end_ts"])) <= merge_gap_sec
+                    and (chunk_ts - float(last["end_ts"])) >= -5
+                ):
+                    new_end = max(float(last["end_ts"]), chunk_end)
+                    new_dur = int(last["duration_sec"]) + chunk_dur
+                    new_input = int(last["active_input_sec"] or 0) + chunk_in
+                    conn.execute(
+                        """
+                        UPDATE activity_sessions
+                        SET end_ts = ?, duration_sec = ?, active_input_sec = ?, window_title = ?
+                        WHERE id = ?
+                        """,
+                        (new_end, new_dur, new_input, window_title or last["window_title"], last["id"]),
+                    )
+                    last_row_id = int(last["id"])
+                    continue
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO activity_sessions (
+                        date_str, start_ts, end_ts, duration_sec, active_input_sec,
+                        app_name, app_display, window_title, work_item, category, is_idle
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        date_str,
+                        chunk_ts,
+                        chunk_end,
+                        chunk_dur,
+                        chunk_in,
+                        app_name,
+                        app_display,
+                        window_title,
+                        work_item,
+                        category,
+                        idle_int,
+                    ),
+                )
+                last_row_id = int(cur.lastrowid)
+        return last_row_id
 
     def get_sessions(
         self,
@@ -1149,6 +1181,158 @@ class ActivityStore:
             "restored_db": True,
             "restored_settings": restored_settings,
             "available_dates_count": len(self.get_available_dates(limit=365)),
+        }
+
+    # --- 전체 회고 · 일기 모아보기 및 키워드 검색 ---
+
+    def search_reflections(self, query: str = "", limit: int = 80) -> List[Dict[str, Any]]:
+        """모든 과거 회고(잘한 점, 내일 할 일, 할 일 체크리스트, 오프라인 업무)를 최신순으로 검색/조회."""
+        q = (query or "").strip().lower()
+        lim = max(1, min(300, int(limit or 80)))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done,
+                       offline_activities, today_tasks, updated_at
+                FROM daily_reflections
+                ORDER BY date_str DESC
+                """
+            ).fetchall()
+
+            matched: List[Dict[str, Any]] = []
+            for r in rows:
+                dec = self._decode_reflection(r["date_str"], r)
+                has_content = bool(
+                    dec.get("mood")
+                    or dec.get("done_well")
+                    or dec.get("tomorrow_first")
+                    or dec.get("offline_activities")
+                    or dec.get("today_tasks")
+                )
+                if not has_content:
+                    continue
+                if q:
+                    tasks_txt = " ".join(str(t.get("text") or "") for t in (dec.get("today_tasks") or []))
+                    off_txt = " ".join(
+                        f"{o.get('kind', '')} {o.get('title', '')}" for o in (dec.get("offline_activities") or [])
+                    )
+                    hay = f"{dec['date_str']} {dec.get('done_well', '')} {dec.get('tomorrow_first', '')} {tasks_txt} {off_txt}".lower()
+                    if q not in hay:
+                        continue
+                matched.append(dec)
+                if len(matched) >= lim:
+                    break
+
+            if not matched:
+                return []
+
+            # 매칭된 날짜들의 PC 작업 시간도 함께 부착
+            dates = [m["date_str"] for m in matched]
+            placeholders = ",".join("?" for _ in dates)
+            act_rows = conn.execute(
+                f"""
+                SELECT date_str, SUM(CASE WHEN is_idle = 0 THEN duration_sec ELSE 0 END) AS active_sec
+                FROM activity_sessions
+                WHERE date_str IN ({placeholders})
+                GROUP BY date_str
+                """,
+                dates,
+            ).fetchall()
+            act_map = {str(ar["date_str"]): int(ar["active_sec"] or 0) for ar in act_rows}
+
+            for m in matched:
+                sec = act_map.get(m["date_str"], 0)
+                off_min = sum(int(o.get("minutes") or 0) for o in (m.get("offline_activities") or []))
+                total_sec = sec + off_min * 60
+                h = total_sec // 3600
+                mins = (total_sec % 3600) // 60
+                m["active_sec"] = sec
+                m["offline_min"] = off_min
+                m["total_work_sec"] = total_sec
+                m["total_work_text"] = (
+                    (f"{h}시간 {mins}분" if mins else f"{h}시간")
+                    if h > 0
+                    else (f"{mins}분" if mins > 0 else ("0분" if total_sec == 0 else f"{total_sec}초"))
+                )
+            return matched
+
+    # --- DB 용량 · 건강 상태 조회 및 최적화 (VACUUM) ---
+
+    @staticmethod
+    def _format_bytes(size: int) -> str:
+        val = max(0, int(size))
+        if val >= 1024 * 1024:
+            return f"{val / (1024 * 1024):.2f} MB"
+        if val >= 1024:
+            return f"{val / 1024:.1f} KB"
+        return f"{val} B"
+
+    def _measure_db_bytes(self) -> Tuple[int, int]:
+        main_sz = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_path = Path(str(self.db_path) + "-wal")
+        wal_sz = wal_path.stat().st_size if wal_path.exists() else 0
+        return main_sz, wal_sz
+
+    def get_db_stats(self) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            sess = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COUNT(DISTINCT date_str) AS days,
+                       MIN(date_str) AS oldest,
+                       MAX(date_str) AS newest
+                FROM activity_sessions
+                """
+            ).fetchone()
+            ref_cnt = int(conn.execute("SELECT COUNT(*) FROM daily_reflections").fetchone()[0])
+            focus_cnt = int(conn.execute("SELECT COUNT(*) FROM focus_sessions").fetchone()[0])
+            rule_cnt = int(conn.execute("SELECT COUNT(*) FROM custom_rules").fetchone()[0])
+            tag_cnt = int(conn.execute("SELECT COUNT(*) FROM project_tags").fetchone()[0])
+
+        main_sz, wal_sz = self._measure_db_bytes()
+        total_sz = main_sz + wal_sz
+        return {
+            "db_path": str(self.db_path),
+            "db_bytes": total_sz,
+            "main_bytes": main_sz,
+            "wal_bytes": wal_sz,
+            "db_size_text": self._format_bytes(total_sz),
+            "wal_size_text": self._format_bytes(wal_sz),
+            "total_sessions": int(sess["cnt"] or 0),
+            "total_days": int(sess["days"] or 0),
+            "oldest_date": str(sess["oldest"] or ""),
+            "newest_date": str(sess["newest"] or ""),
+            "total_reflections": ref_cnt,
+            "total_focus_sessions": focus_cnt,
+            "total_rules": rule_cnt,
+            "total_tags": tag_cnt,
+        }
+
+    def vacuum_db(self) -> Dict[str, Any]:
+        """WAL 체크포인트(TRUNCATE) + SQLite VACUUM을 안전하게 실행해 DB 파일 용량을 최적화한다."""
+        with self._lock:
+            before_main, before_wal = self._measure_db_bytes()
+            before_total = before_main + before_wal
+            conn = sqlite3.connect(str(self.db_path), timeout=30, isolation_level=None)
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                conn.close()
+            after_main, after_wal = self._measure_db_bytes()
+            after_total = after_main + after_wal
+
+        saved = max(0, before_total - after_total)
+        return {
+            "ok": True,
+            "before_bytes": before_total,
+            "after_bytes": after_total,
+            "saved_bytes": saved,
+            "before_text": self._format_bytes(before_total),
+            "after_text": self._format_bytes(after_total),
+            "saved_text": self._format_bytes(saved),
+            "stats": self.get_db_stats(),
         }
 
 
