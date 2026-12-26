@@ -115,6 +115,8 @@ def api_status() -> Dict[str, Any]:
         "focus": FOCUS.snapshot(),
         "nudges": nudges,
         "morning_brief": STORE.get_latest_morning_brief(today),
+        "last_work": STORE.get_last_work_summary(today),
+        "last_work_dismissed": TRACKER.is_last_work_dismissed(today),
         "scheduler": sched_st,
         "autostart": is_autostart_enabled(),
         "updater": UPDATER.snapshot(),
@@ -156,6 +158,8 @@ def api_report(
         })
 
     morning_brief = STORE.get_latest_morning_brief(target) if scope == "daily" else None
+    last_work = STORE.get_last_work_summary(target) if scope == "daily" else None
+    last_work_dismissed = TRACKER.is_last_work_dismissed(target) if scope == "daily" else False
     focus_sessions = STORE.list_focus_sessions(analysis["start_date"], analysis["end_date"])
 
     return {
@@ -164,6 +168,8 @@ def api_report(
         "analysis": analysis,
         "reflection": reflection,
         "morning_brief": morning_brief,
+        "last_work": last_work,
+        "last_work_dismissed": last_work_dismissed,
         "focus_sessions": focus_sessions,
         "timeline": timeline,
         "available_dates": STORE.get_available_dates(limit=90),
@@ -385,6 +391,16 @@ def api_wellness_ack_break() -> Dict[str, Any]:
 @app.post("/api/nudges/dismiss-reminder")
 def api_dismiss_reminder() -> Dict[str, Any]:
     SCHEDULER.dismiss_reflection_reminder()
+    return {"ok": True}
+
+
+class DismissLastWorkReq(BaseModel):
+    date: Optional[str] = None
+
+
+@app.post("/api/nudges/dismiss-last-work")
+def api_dismiss_last_work(body: Optional[DismissLastWorkReq] = None) -> Dict[str, Any]:
+    TRACKER.dismiss_last_work(body.date if body else None)
     return {"ok": True}
 
 

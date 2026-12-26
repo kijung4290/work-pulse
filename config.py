@@ -167,6 +167,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "nudges": {
         "morning_brief_notify": True,
+        "last_work_brief_notify": True,
         "idle_return_enabled": True,
         "idle_return_min_minutes": 15,
         "pre_mail_reminder_enabled": True,

@@ -243,6 +243,28 @@
     }
   }
 
+  function renderLastWork(lw, dismissed) {
+    const banner = $("#lastWorkBanner");
+    if (!lw || dismissed) {
+      banner.classList.add("hidden");
+      return;
+    }
+    banner.classList.remove("hidden");
+    $("#lastWorkTimeTag").textContent = `${lw.source_date} ${lw.ended_at} 종료 기준 · 전날 마지막 업무`;
+    $("#lastWorkTitle").textContent = `「${lw.work_item}」`;
+    $("#lastWorkMeta").textContent = `${lw.app_display} · ${lw.category} · ${lw.duration_text}`;
+
+    const others = (lw.recent_items || []).slice(1, 3);
+    $("#lastWorkRecent").innerHTML = others.length
+      ? others.map((it) => `
+          <span class="cat-chip">직전(~${esc(it.end_time)}) ${esc(it.work_item)} · ${esc(it.duration_text)}</span>
+        `).join("")
+      : "";
+
+    const jumpBtn = $("#btnJumpLastWork");
+    if (jumpBtn) jumpBtn.dataset.date = lw.source_date;
+  }
+
   function renderMorningBrief(brief) {
     state.morningBrief = brief || null;
     const banner = $("#morningBriefBanner");
@@ -392,6 +414,7 @@
       const data = await api(`/api/report?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`);
       state.report = data;
       state.selectedSessionIds.clear();
+      renderLastWork(data.last_work, data.last_work_dismissed);
       renderMorningBrief(data.morning_brief);
       renderOverview(data.analysis);
       renderReflection(data.reflection);
@@ -1015,6 +1038,7 @@
 
     // Nudges
     const n = s.nudges || {};
+    $("#chkNudgeLastWork").checked = Boolean(n.last_work_brief_notify ?? true);
     $("#chkNudgeMorning").checked = Boolean(n.morning_brief_notify ?? true);
     $("#chkNudgeIdleReturn").checked = Boolean(n.idle_return_enabled ?? true);
     $("#nudgeIdleMin").value = n.idle_return_min_minutes ?? 15;
@@ -1716,12 +1740,34 @@
     }
   });
 
+  $("#btnJumpLastWork").addEventListener("click", (e) => {
+    const d = e.currentTarget.dataset.date;
+    if (!d) return;
+    state.scope = "daily";
+    $$(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "daily"));
+    setDateAndReload(d);
+    switchView("overview");
+  });
+
+  $("#btnDismissLastWork").addEventListener("click", async () => {
+    try {
+      await api("/api/nudges/dismiss-last-work", {
+        method: "POST",
+        body: JSON.stringify({ date: state.date }),
+      });
+      $("#lastWorkBanner").classList.add("hidden");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
   $("#btnSaveNudges").addEventListener("click", async () => {
     try {
       await api("/api/settings", {
         method: "PUT",
         body: JSON.stringify({
           nudges: {
+            last_work_brief_notify: $("#chkNudgeLastWork").checked,
             morning_brief_notify: $("#chkNudgeMorning").checked,
             idle_return_enabled: $("#chkNudgeIdleReturn").checked,
             idle_return_min_minutes: Math.max(5, Number($("#nudgeIdleMin").value) || 15),

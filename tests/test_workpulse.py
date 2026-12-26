@@ -528,3 +528,79 @@ def test_v13_background_auto_update_and_focus_deferral():
     SETTINGS.update({"updates": {"auto_install": True}})
 
 
+def test_v131_previous_day_last_work_first_boot_briefing():
+    client = TestClient(app)
+    from tracker import TRACKER
+
+    prev_day = "2026-12-20"
+    next_day = "2026-12-21"
+    STORE.clear_date(prev_day)
+    STORE.clear_date(next_day)
+    STORE.set_meta("last_boot_brief_date", "")
+    STORE.set_meta("dismissed_last_work_date", "")
+
+    # 전날 17:40 예산안 작업 -> 18:05 최종 기안문 작성 -> 18:12 탐색기 3초 스침 후 PC 종료 시나리오
+    STORE.record_sample(
+        ts=datetime(2026, 12, 20, 17, 40, 0).timestamp(),
+        duration_sec=900,
+        app_name="EXCEL.EXE",
+        app_display="Microsoft Excel",
+        window_title="2026_예산안.xlsx - Excel",
+        work_item="2026_예산안.xlsx",
+        category="표·예산·데이터",
+    )
+    STORE.record_sample(
+        ts=datetime(2026, 12, 20, 18, 0, 0).timestamp(),
+        duration_sec=720,
+        app_name="Hwp.exe",
+        app_display="한컴오피스 한글",
+        window_title="연말_결과보고서_최종.hwpx - 한컴오피스 한글",
+        work_item="연말_결과보고서_최종.hwpx",
+        category="문서·기안 작성",
+    )
+    STORE.record_sample(
+        ts=datetime(2026, 12, 20, 18, 12, 5).timestamp(),
+        duration_sec=3,
+        app_name="explorer.exe",
+        app_display="파일 탐색기",
+        window_title="바탕 화면",
+        work_item="바탕 화면",
+        category="파일 정리·기타",
+    )
+
+    # 1) API 리포트에서 종료 시점 기준(18:12) 마지막 핵심 작업이 정확히 조회됨
+    r_rep = client.get(f"/api/report?date={next_day}&scope=daily")
+    assert r_rep.status_code == 200
+    lw = r_rep.json()["last_work"]
+    assert lw is not None
+    assert lw["source_date"] == prev_day
+    assert lw["ended_at"] == "18:12"
+    assert lw["work_item"] == "연말_결과보고서_최종.hwpx"
+    assert lw["app_display"] == "한컴오피스 한글"
+    assert len(lw["recent_items"]) >= 2
+
+    # 2) 그날 처음 PC를 켰을 때 1회만 트레이 알림이 발송되고, 같은 날 재호출 시 중복 발송되지 않음
+    fired = []
+    TRACKER.set_notifier(lambda t, m: fired.append((t, m)))
+    try:
+        res1 = TRACKER.notify_first_boot_brief(today_str=next_day)
+        assert res1 is not None
+        assert "18:12 종료 기준" in res1["message"]
+        assert "연말_결과보고서_최종.hwpx" in res1["message"]
+        assert len(fired) == 1
+
+        # 같은 날 재실행/재부팅 시에는 중복 알림 없음
+        res2 = TRACKER.notify_first_boot_brief(today_str=next_day)
+        assert res2 is None
+        assert len(fired) == 1
+    finally:
+        TRACKER.set_notifier(None)
+
+    # 3) 대시보드 배너 닫기 API 확인
+    r_dis = client.post("/api/nudges/dismiss-last-work", json={"date": next_day})
+    assert r_dis.status_code == 200
+    r_rep2 = client.get(f"/api/report?date={next_day}&scope=daily")
+    assert r_rep2.json()["last_work_dismissed"] is True
+
+
+

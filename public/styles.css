@@ -1791,6 +1791,37 @@ html, body {
   background: var(--pulse-soft);
 }
 
+.nudge-card.last-work {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.last-work-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.last-work-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.last-work-main strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.last-work-recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
 .nudge-card.idle-return {
   border-left-color: #D97706;
 }

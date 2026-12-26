@@ -147,8 +147,26 @@
         </div>
       </div>
 
-      <!-- Contextual Nudge Banners (Morning Brief / Idle Return / Break / Pre-Mail Reminder) -->
+      <!-- Contextual Nudge Banners (Last Work / Morning Brief / Idle Return / Break / Pre-Mail Reminder) -->
       <div class="nudge-stack" id="nudgeStack">
+        <!-- Previous Day Last Work (at shutdown) -->
+        <div class="nudge-card last-work hidden" id="lastWorkBanner">
+          <div class="nudge-inline">
+            <div class="last-work-body">
+              <span class="nudge-tag" id="lastWorkTimeTag">전날 마지막 업무</span>
+              <div class="last-work-main">
+                <strong id="lastWorkTitle"></strong>
+                <span class="card-sub" id="lastWorkMeta"></span>
+              </div>
+              <div class="last-work-recent" id="lastWorkRecent"></div>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn-secondary btn-sm" id="btnJumpLastWork">전날 기록 보기</button>
+              <button type="button" class="btn-link-xs" id="btnDismissLastWork">닫기</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Morning Brief -->
         <div class="nudge-card morning hidden" id="morningBriefBanner">
           <label class="morning-check">
@@ -797,6 +815,12 @@
                 </div>
               </div>
               <div class="form-grid">
+                <div class="field full">
+                  <label class="check-inline">
+                    <input type="checkbox" id="chkNudgeLastWork" checked>
+                    <span>그날 처음 PC 시작 시 전날 마지막 업무(종료 시점 기준) 알림 표시</span>
+                  </label>
+                </div>
                 <div class="field full">
                   <label class="check-inline">
                     <input type="checkbox" id="chkNudgeMorning" checked>

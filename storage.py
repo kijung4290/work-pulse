@@ -22,9 +22,10 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from config import SETTINGS, get_db_path, get_settings_path
 
@@ -39,13 +40,21 @@ class ActivityStore:
     def db_path(self) -> Path:
         return self._db_path or get_db_path()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
@@ -129,6 +138,11 @@ class ActivityStore:
                     error_message TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_mail_slot ON mail_logs(slot_key);
+
+                CREATE TABLE IF NOT EXISTS app_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
             # v1.0.0 DB 자동 마이그레이션: active_input_sec 컬럼 누락 시 추가
@@ -784,6 +798,111 @@ class ActivityStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    # --- 앱 메타 상태 & 전날 마지막 업무(종료 시점 기준) 조회 ---
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row is not None else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(value)),
+            )
+
+    def get_last_work_summary(self, target_date: str, lookback_days: int = 14) -> Optional[Dict[str, Any]]:
+        """
+        target_date 이전 가장 최근 작업일의 '종료된 시점 기준' 마지막 업무와 직전 마무리 작업 목록을 반환.
+        """
+        try:
+            dt = datetime.strptime(target_date, "%Y-%m-%d")
+        except ValueError:
+            return None
+        min_date = (dt - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+
+        with self._lock, self._connect() as conn:
+            day_row = conn.execute(
+                """
+                SELECT date_str
+                FROM activity_sessions
+                WHERE date_str < ? AND date_str >= ? AND is_idle = 0
+                ORDER BY date_str DESC, end_ts DESC
+                LIMIT 1
+                """,
+                (target_date, min_date),
+            ).fetchone()
+            if day_row is None:
+                return None
+
+            last_date = str(day_row["date_str"])
+            rows = conn.execute(
+                """
+                SELECT id, start_ts, end_ts, duration_sec, app_name, app_display, work_item, category
+                FROM activity_sessions
+                WHERE date_str = ? AND is_idle = 0
+                ORDER BY end_ts DESC
+                LIMIT 60
+                """,
+                (last_date,),
+            ).fetchall()
+            if not rows:
+                return None
+
+            sessions = [dict(r) for r in rows]
+            final_end_ts = float(sessions[0]["end_ts"])
+
+            # 종료 직전 10분 이내에 15초 이상 집중한 마지막 작업을 우선 선택(종료 직전 2초짜리 탐색기 스침 방지)
+            primary = sessions[0]
+            for s in sessions:
+                if (final_end_ts - float(s["end_ts"])) <= 600 and int(s["duration_sec"]) >= 15:
+                    primary = s
+                    break
+
+            # 종료 직전 60분 이내의 최근 마무리 작업 최대 3개 (중복 work_item 제거)
+            recent_items: List[Dict[str, Any]] = []
+            seen_items: set[str] = set()
+            for s in sessions:
+                if (final_end_ts - float(s["end_ts"])) > 3600 and len(recent_items) >= 1:
+                    break
+                key = f"{s['app_display']}|{s['work_item']}"
+                if key in seen_items:
+                    continue
+                seen_items.add(key)
+                dur = int(s["duration_sec"])
+                recent_items.append({
+                    "work_item": s["work_item"],
+                    "app_display": s["app_display"],
+                    "category": s["category"],
+                    "end_time": datetime.fromtimestamp(float(s["end_ts"])).strftime("%H:%M"),
+                    "duration_sec": dur,
+                    "duration_text": f"{dur // 60}분" if dur >= 60 else f"{dur}초",
+                })
+                if len(recent_items) >= 3:
+                    break
+
+            p_dur = int(primary["duration_sec"])
+            p_dur_text = (
+                f"{p_dur // 3600}시간 {(p_dur % 3600) // 60}분"
+                if p_dur >= 3600
+                else (f"{p_dur // 60}분" if p_dur >= 60 else f"{p_dur}초")
+            )
+            return {
+                "source_date": last_date,
+                "ended_at": datetime.fromtimestamp(final_end_ts).strftime("%H:%M"),
+                "ended_at_full": datetime.fromtimestamp(final_end_ts).strftime("%H:%M:%S"),
+                "work_item": primary["work_item"],
+                "app_display": primary["app_display"],
+                "category": primary["category"],
+                "duration_sec": p_dur,
+                "duration_text": p_dur_text,
+                "recent_items": recent_items,
+            }
+
     # --- 데이터 백업 / 복원 (ZIP) ---
 
     def export_backup_zip(self, include_secrets: bool = False) -> bytes:
@@ -793,11 +912,14 @@ class ActivityStore:
             tmp_fd, tmp_path_str = tempfile.mkstemp(prefix="wp-backup-", suffix=".db")
             tmp_path = Path(tmp_path_str)
             try:
-                # Close raw fd before sqlite3 connects to tmp_path
                 import os as _os
                 _os.close(tmp_fd)
-                with self._connect() as src, sqlite3.connect(str(tmp_path)) as dst:
-                    src.backup(dst)
+                with self._connect() as src:
+                    dst = sqlite3.connect(str(tmp_path))
+                    try:
+                        src.backup(dst)
+                    finally:
+                        dst.close()
 
                 settings_data = SETTINGS.get()
                 if not include_secrets and isinstance(settings_data.get("mail"), dict):
@@ -862,13 +984,16 @@ class ActivityStore:
 
             tmp_db = target_db.with_suffix(".db.restore")
             tmp_db.write_bytes(db_bytes)
-            # 스키마 검증 및 마이그레이션
+            # 스키마 검증 및 마이그레이션 (Windows 파일 잠금 방지를 위해 명시적 close)
+            check_conn = sqlite3.connect(str(tmp_db))
             try:
-                with sqlite3.connect(str(tmp_db)) as check_conn:
-                    check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             except Exception as exc:
+                check_conn.close()
                 tmp_db.unlink(missing_ok=True)
                 raise ValueError(f"손상된 데이터베이스 백업입니다: {exc}") from exc
+            finally:
+                check_conn.close()
 
             tmp_db.replace(target_db)
             self._init_db()

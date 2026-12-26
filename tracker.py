@@ -144,6 +144,18 @@ class ActivityTracker:
             )
             self._thread.start()
 
+            def _boot_brief_worker() -> None:
+                if self._stop_event.wait(6.0):
+                    return
+                try:
+                    self.notify_first_boot_brief()
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=_boot_brief_worker, daemon=True, name="workpulse-boot-brief"
+            ).start()
+
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
@@ -260,6 +272,62 @@ class ActivityTracker:
             snap["continuous_active_min"] = int(self._continuous_active_sec // 60)
             return snap
 
+    def dismiss_last_work(self, date_str: Optional[str] = None) -> None:
+        target = date_str or datetime.now().strftime("%Y-%m-%d")
+        STORE.set_meta("dismissed_last_work_date", target)
+
+    def is_last_work_dismissed(self, date_str: Optional[str] = None) -> bool:
+        target = date_str or datetime.now().strftime("%Y-%m-%d")
+        return STORE.get_meta("dismissed_last_work_date") == target
+
+    def notify_first_boot_brief(
+        self,
+        *,
+        today_str: Optional[str] = None,
+        cfg: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, str]]:
+        """
+        그날 처음 PC를 켜거나(부팅/자동실행) 새 날의 첫 활동이 시작될 때 1회만
+        '전날 종료 시점 기준 마지막 업무'와 '어제 남겨둔 오늘 첫 할 일'을 알림으로 전달한다.
+        """
+        today = today_str or datetime.now().strftime("%Y-%m-%d")
+        with self._lock:
+            if STORE.get_meta("last_boot_brief_date") == today:
+                return None
+
+        settings = cfg or SETTINGS.get()
+        nudges = settings.get("nudges") or {}
+        want_last_work = bool(nudges.get("last_work_brief_notify", True))
+        want_morning = bool(nudges.get("morning_brief_notify", True))
+        if not want_last_work and not want_morning:
+            return None
+
+        last_work = STORE.get_last_work_summary(today) if want_last_work else None
+        brief = STORE.get_latest_morning_brief(today) if want_morning else None
+        if brief and (brief.get("done") or not brief.get("text")):
+            brief = None
+
+        if not last_work and not brief:
+            return None
+
+        if last_work:
+            title = "어제 마지막 업무 이어하기"
+            msg = (
+                f"{last_work['source_date']} {last_work['ended_at']} 종료 기준 · "
+                f"「{last_work['work_item']}」 ({last_work['app_display']}) 작업으로 마무리했어요."
+            )
+            if brief:
+                msg += f"\n오늘 첫 할 일: {brief['text']}"
+        else:
+            title = "오늘 가장 먼저 할 일"
+            msg = f"어제 남겨둔 메모: {brief['text']}"
+
+        STORE.set_meta("last_boot_brief_date", today)
+        with self._lock:
+            self._morning_notified_date = today
+        self._notify(title, msg)
+        return {"title": title, "message": msg, "date": today}
+
     def _maybe_run_daily_maintenance(self, cfg: Dict[str, Any]) -> None:
         today = datetime.now().strftime("%Y-%m-%d")
         if self._last_prune_date != today:
@@ -271,15 +339,13 @@ class ActivityTracker:
                 except Exception:
                     pass
 
-        nudges = cfg.get("nudges") or {}
-        if nudges.get("morning_brief_notify", True) and self._morning_notified_date != today:
-            self._morning_notified_date = today
+        if self._morning_notified_date != today:
             try:
-                brief = STORE.get_latest_morning_brief(today)
-                if brief and not brief.get("done") and brief.get("text"):
-                    self._notify("오늘 가장 먼저 할 일", f"어제 남겨둔 메모: {brief['text']}")
+                self.notify_first_boot_brief(today_str=today, cfg=cfg)
             except Exception:
                 pass
+            with self._lock:
+                self._morning_notified_date = today
 
     def _loop(self) -> None:
         last_ts = time.time()
