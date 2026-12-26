@@ -211,6 +211,7 @@ class UpdateManager:
             "repository": REPOSITORY,
             "repo_url": SITE_BASE,
             "is_installed_exe": bool(getattr(sys, "frozen", False)),
+            "auto_install": True,
             "checking": False,
             "downloading": False,
             "progress": 0,
@@ -225,6 +226,65 @@ class UpdateManager:
         }
         self._latest_release: Optional[ReleaseInfo] = None
         self._bg_started = False
+        self._notifier = None
+        self._auto_attempted_versions: set[str] = set()
+
+    def set_notifier(self, cb) -> None:
+        with self._lock:
+            self._notifier = cb
+
+    def _notify(self, title: str, msg: str) -> None:
+        cb = None
+        with self._lock:
+            cb = self._notifier
+        if cb:
+            try:
+                cb(title, msg)
+            except Exception:
+                pass
+
+    def _is_auto_install_enabled(self) -> bool:
+        try:
+            from config import SETTINGS
+            return bool((SETTINGS.get().get("updates") or {}).get("auto_install", True))
+        except Exception:
+            return True
+
+    def _can_run_silent_auto_update(self) -> bool:
+        return bool(getattr(sys, "frozen", False)) or os.environ.get("WORKPULSE_FORCE_AUTO_UPDATE") == "1"
+
+    def poll_once(self) -> Dict[str, Any]:
+        """최신 릴리스를 확인하고, 설치형 앱에서 자동 업데이트가 켜져 있으면 무음 자동 설치를 시작한다."""
+        snap = self.check_now(silent=True)
+        auto_on = self._is_auto_install_enabled()
+        with self._lock:
+            self.state["auto_install"] = auto_on
+            rel = self._latest_release
+            already_attempted = bool(rel and rel.version in self._auto_attempted_versions)
+
+        if not (auto_on and rel and rel.download_url and self._can_run_silent_auto_update()):
+            return self.snapshot()
+        if already_attempted:
+            return self.snapshot()
+
+        # 집중 세션(딥워크 타이머) 진행 중에는 재시작을 미뤄 몰입이 끊기지 않게 보호
+        try:
+            from focus import FOCUS
+            if FOCUS.is_active():
+                with self._lock:
+                    self.state["status_text"] = f"새 버전 v{rel.version} 대기 중 (집중 세션 종료 후 자동 업데이트)"
+                return self.snapshot()
+        except Exception:
+            pass
+
+        with self._lock:
+            self._auto_attempted_versions.add(rel.version)
+
+        self._notify(
+            "워크펄스 자동 업데이트",
+            f"새 버전 v{rel.version}을 감지해 백그라운드에서 안전하게 자동 업데이트합니다.",
+        )
+        return self.start_install(auto=True)
 
     def start_background_polling(self, interval_sec: int = 600) -> None:
         if self._bg_started:
@@ -235,16 +295,25 @@ class UpdateManager:
             time.sleep(4.0)
             while True:
                 try:
-                    self.check_now(silent=True)
+                    self.poll_once()
                 except Exception:
                     pass
-                time.sleep(interval_sec)
+                try:
+                    from config import SETTINGS
+                    mins = int((SETTINGS.get().get("updates") or {}).get("check_interval_min", 10))
+                    sleep_sec = max(60, min(3600, mins * 60))
+                except Exception:
+                    sleep_sec = interval_sec
+                time.sleep(sleep_sec)
 
         threading.Thread(target=loop, daemon=True, name="workpulse-updater").start()
 
     def snapshot(self) -> Dict[str, Any]:
+        auto_on = self._is_auto_install_enabled()
         with self._lock:
-            return dict(self.state)
+            out = dict(self.state)
+            out["auto_install"] = auto_on
+            return out
 
     def check_now(self, silent: bool = False) -> Dict[str, Any]:
         with self._lock:
@@ -280,7 +349,7 @@ class UpdateManager:
                 self.state["status_text"] = f"v{VERSION} (GitHub 연결 대기)"
         return self.snapshot()
 
-    def start_install(self) -> Dict[str, Any]:
+    def start_install(self, *, auto: bool = False) -> Dict[str, Any]:
         with self._lock:
             rel = self._latest_release
             if not rel or not rel.download_url:
@@ -290,14 +359,15 @@ class UpdateManager:
             self.state["downloading"] = True
             self.state["progress"] = 0
             self.state["error"] = None
-            self.state["status_text"] = f"v{rel.version} 설치 파일 내려받는 중…"
+            prefix = "자동 업데이트 · " if auto else ""
+            self.state["status_text"] = f"{prefix}v{rel.version} 설치 파일 내려받는 중…"
 
         def worker() -> None:
             try:
                 def on_prog(pct: int) -> None:
                     with self._lock:
                         self.state["progress"] = pct
-                        self.state["status_text"] = f"v{rel.version} 내려받는 중… {pct}%"
+                        self.state["status_text"] = f"{prefix}v{rel.version} 내려받는 중… {pct}%"
 
                 installer = download_installer(rel, on_progress=on_prog)
                 with self._lock:

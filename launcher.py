@@ -103,6 +103,7 @@ def main() -> None:
         if tray.start():
             TRACKER.set_notifier(tray.notify)
             SCHEDULER.set_notifier(tray.notify)
+            UPDATER.set_notifier(tray.notify)
 
     if not no_open:
         def open_when_ready() -> None:

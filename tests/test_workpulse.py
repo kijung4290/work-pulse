@@ -478,3 +478,53 @@ def test_v13_focus_timer_timed_pause_batch_backup_prune_and_local_ai():
         assert "집중하셨네요" in r_ai.json()["review"]
     SETTINGS.update({"ai": {"enabled": False}})
 
+
+def test_v13_background_auto_update_and_focus_deferral():
+    from focus import FOCUS
+    from updates import ReleaseInfo, UpdateManager
+
+    fake_rel = ReleaseInfo(
+        version="1.4.0",
+        tag="v1.4.0",
+        html_url="https://github.com/kijung4290/work-pulse/releases/tag/v1.4.0",
+        asset_name="WorkPulse-Setup-1.4.0-x64.exe",
+        download_url="https://github.com/kijung4290/work-pulse/releases/download/v1.4.0/WorkPulse-Setup-1.4.0-x64.exe",
+        size=25000000,
+        digest="a" * 64,
+        notes="자동 업데이트 테스트",
+    )
+
+    mgr = UpdateManager()
+    SETTINGS.update({"updates": {"auto_install": True}})
+    with patch.dict(os.environ, {"WORKPULSE_FORCE_AUTO_UPDATE": "1"}), \
+         patch("updates.fetch_latest_release", return_value=fake_rel), \
+         patch.object(mgr, "start_install", return_value={"downloading": True}) as mock_install:
+        # 1) 집중 세션 중에는 자동 재시작 보류
+        FOCUS.start(minutes=25, label="집중 테스트")
+        try:
+            snap_busy = mgr.poll_once()
+            assert mock_install.call_count == 0
+            assert "대기 중" in snap_busy["status_text"]
+        finally:
+            FOCUS.stop(completed=False)
+
+        # 2) 집중 세션 종료 후에는 자동 설치 즉시 시작
+        mgr.poll_once()
+        assert mock_install.call_count == 1
+        assert mock_install.call_args.kwargs.get("auto") is True
+
+        # 3) 같은 버전에 대해 무한 반복 시도하지 않음
+        mgr.poll_once()
+        assert mock_install.call_count == 1
+
+    # 4) auto_install=False면 자동 설치하지 않음
+    mgr2 = UpdateManager()
+    SETTINGS.update({"updates": {"auto_install": False}})
+    with patch.dict(os.environ, {"WORKPULSE_FORCE_AUTO_UPDATE": "1"}), \
+         patch("updates.fetch_latest_release", return_value=fake_rel), \
+         patch.object(mgr2, "start_install", return_value={"downloading": True}) as mock_install2:
+        mgr2.poll_once()
+        assert mock_install2.call_count == 0
+    SETTINGS.update({"updates": {"auto_install": True}})
+
+

@@ -1003,8 +1003,10 @@
     const s = data.settings;
     state.settings = s;
 
-    // Theme
+    // Theme & Auto-Update
     applyTheme(s.ui?.theme || "light");
+    const chkAutoUpd = $("#chkAutoUpdate");
+    if (chkAutoUpd) chkAutoUpd.checked = Boolean(s.updates?.auto_install ?? true);
 
     // Goals
     $("#goalFocusMin").value = s.goals?.daily_focus_goal_min ?? 240;
@@ -1953,6 +1955,23 @@
       showToast(err.message, true);
     }
   }
+
+  $("#chkAutoUpdate").addEventListener("change", async (e) => {
+    const autoInstall = e.target.checked;
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ updates: { auto_install: autoInstall } }),
+      });
+      showToast(
+        autoInstall
+          ? "자동 업데이트를 켰습니다. 새 버전 출시 시 백그라운드에서 자동 설치됩니다."
+          : "자동 업데이트를 껐습니다. 새 버전이 나오면 알림만 표시합니다."
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 
   $("#btnCheckUpdate").addEventListener("click", checkUpdatesNow);
   $("#btnInstallUpdate").addEventListener("click", installUpdateNow);

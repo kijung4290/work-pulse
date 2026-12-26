@@ -185,6 +185,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "endpoint": "http://127.0.0.1:11434",
         "model": "",
     },
+    "updates": {
+        "auto_install": True,  # 설치형 EXE에서 새 릴리스 감지 시 백그라운드 자동 다운로드·무음 설치
+        "check_interval_min": 10,
+    },
     "mail": {
         "preset": "gmail",
         "smtp_host": "smtp.gmail.com",
