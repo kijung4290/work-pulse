@@ -129,6 +129,7 @@
         </div>
 
         <div class="topbar-actions">
+          <button class="btn-soft-sm mono" id="btnOpenCmdPalette" type="button" title="빠른 명령 (Ctrl+K)">⌘K 빠른 실행</button>
           <button class="btn-secondary btn-sm" id="btnOpenWorklog" type="button">업무일지 초안</button>
           <button class="btn-secondary btn-sm" id="btnExportCsv" type="button">CSV 내보내기</button>
           <button class="btn-primary btn-sm" id="btnQuickSendMail" type="button">내 메일로 지금 받기</button>
@@ -363,6 +364,18 @@
             </div>
 
             <div class="ref-stack">
+              <div class="field">
+                <div class="task-head-row">
+                  <label for="todayTaskInput">오늘의 핵심 할 일 <span class="task-progress-pill mono" id="todayTaskStats"></span></label>
+                  <button type="button" class="btn-link-xs hidden" id="btnCarryoverTasks">어제 미완료 가져오기</button>
+                </div>
+                <div class="task-adder">
+                  <input type="text" id="todayTaskInput" class="text-input" placeholder="할 일을 적고 Enter (예: 주간 실적 보고서 제출)">
+                  <button type="button" class="btn-secondary btn-sm" id="btnAddTodayTask">추가</button>
+                </div>
+                <div class="task-list" id="todayTaskList"></div>
+              </div>
+
               <div class="field">
                 <label>오늘 컨디션 · 만족도</label>
                 <div class="mood-row" id="moodRow">
@@ -1215,6 +1228,21 @@
         <button type="button" class="btn-secondary" id="btnWorklogDownload">파일 저장</button>
         <button type="button" class="btn-primary" id="btnWorklogCopy">클립보드 복사</button>
         <button type="button" class="btn-secondary" id="btnWorklogClose">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Command Palette Modal (Ctrl+K) -->
+  <div class="modal-backdrop hidden" id="cmdPaletteModal">
+    <div class="modal-card cmd-modal" role="dialog" aria-modal="true" aria-label="빠른 명령 팔레트">
+      <div class="cmd-input-wrap">
+        <input type="search" id="cmdPaletteInput" class="text-input cmd-input" placeholder="원하는 작업이나 화면을 입력하세요… (예: 집중, 달력, 업무일지, 다크)">
+        <span class="cmd-kbd mono">ESC</span>
+      </div>
+      <div class="cmd-list" id="cmdPaletteList"></div>
+      <div class="cmd-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 이동 · <kbd>Enter</kbd> 실행</span>
+        <span>단축키: <kbd>1~5</kbd> 화면 · <kbd>←</kbd><kbd>→</kbd> 날짜 · <kbd>T</kbd> 오늘</span>
       </div>
     </div>
   </div>

@@ -89,7 +89,7 @@ def build_context_analysis(
     start_d, end_d = resolve_report_range(scope, target_date)
     sessions = STORE.get_sessions(start_d, end_d, include_idle=True)
 
-    # 일간 조회 시 직전 7일 평균 비교용 세션 로드
+    # 일간(직전 7일 평균) & 주간(직전 7일 합산) 비교 기준선 로드
     baseline_sessions = None
     if start_d == end_d:
         dt = datetime.strptime(end_d, "%Y-%m-%d")
@@ -98,14 +98,21 @@ def build_context_analysis(
         baseline_sessions = STORE.get_sessions(b_start, b_end, include_idle=False)
         reflection = STORE.get_reflection(end_d)
     else:
+        st_dt = datetime.strptime(start_d, "%Y-%m-%d")
+        b_start = (st_dt - timedelta(days=7)).strftime("%Y-%m-%d")
+        b_end = (st_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        baseline_sessions = STORE.get_sessions(b_start, b_end, include_idle=False)
         refs = STORE.get_reflections_range(start_d, end_d)
         all_offline: List[Dict[str, Any]] = []
+        all_tasks: List[Dict[str, Any]] = []
         for r in refs:
             all_offline.extend(r.get("offline_activities") or [])
+            all_tasks.extend(r.get("today_tasks") or [])
         latest = refs[0] if refs else STORE.get_reflection(end_d)
         reflection = {
             **latest,
             "offline_activities": all_offline,
+            "today_tasks": all_tasks[:15],
         }
 
     analysis = analyze_sessions(
@@ -163,11 +170,17 @@ def build_report_email(
     for b in analysis["summary_bullets"]:
         lines.append(f"- {b}")
 
-    if ref.get("done_well") or ref.get("tomorrow_first") or ref.get("offline_activities"):
+    if ref.get("done_well") or ref.get("tomorrow_first") or ref.get("offline_activities") or ref.get("today_tasks"):
         lines.append("")
         lines.append("[내가 남긴 셀프 회고]")
         if ref.get("mood"):
             lines.append(f"- 오늘 컨디션·만족도: {MOOD_LABELS.get(ref['mood'], str(ref['mood']))}")
+        if ref.get("today_tasks"):
+            done_cnt = sum(1 for t in ref["today_tasks"] if t.get("done"))
+            lines.append(f"- 핵심 할 일 ({done_cnt}/{len(ref['today_tasks'])} 완료):")
+            for tk in ref["today_tasks"]:
+                sym = "[✓]" if tk.get("done") else "[ ]"
+                lines.append(f"  {sym} {tk.get('text', '')}")
         if ref.get("done_well"):
             lines.append(f"- 잘한 점 / 돌아보기: {ref['done_well']}")
         if ref.get("tomorrow_first"):
@@ -212,12 +225,27 @@ def build_report_email(
 
     # 셀프 회고 블록
     ref_section = ""
-    has_ref = bool(ref.get("mood") or ref.get("done_well") or ref.get("tomorrow_first") or ref.get("offline_activities"))
+    has_ref = bool(
+        ref.get("mood")
+        or ref.get("done_well")
+        or ref.get("tomorrow_first")
+        or ref.get("offline_activities")
+        or ref.get("today_tasks")
+    )
     if has_ref:
         ref_parts = []
         if ref.get("mood"):
             ref_parts.append(
                 f'<div style="font-size:12px;color:#065F46;font-weight:700;margin-bottom:6px;">오늘의 컨디션 · 만족도: {esc(MOOD_LABELS.get(ref["mood"], ""))}</div>'
+            )
+        if ref.get("today_tasks"):
+            done_cnt = sum(1 for t in ref["today_tasks"] if t.get("done"))
+            task_lis = "".join(
+                f'<li style="margin:3px 0;color:{"#047857" if t.get("done") else "#334155"};text-decoration:{"line-through" if t.get("done") else "none"};">{"✓ " if t.get("done") else "□ "}{esc(t.get("text",""))}</li>'
+                for t in ref["today_tasks"]
+            )
+            ref_parts.append(
+                f'<div style="margin:6px 0 8px;"><strong style="color:#0F172A;font-size:12.5px;">핵심 할 일 ({done_cnt}/{len(ref["today_tasks"])} 완료)</strong><ul style="margin:4px 0 0 16px;padding:0;list-style:none;font-size:13px;line-height:1.5;">{task_lis}</ul></div>'
             )
         if ref.get("done_well"):
             ref_parts.append(

@@ -689,36 +689,81 @@ def analyze_sessions(
         "total_work_with_offline_text": format_duration_ko(total_work_with_offline_sec),
     }
 
-    # 최근 7일 평균 대비 변화 비교
+    # 일간(최근 7일 평균 대비) & 주간(직전 7일 합산 대비) 변화 비교
     comparison: Optional[Dict[str, Any]] = None
-    if is_single_day and baseline_sessions is not None:
-        base = _compute_baseline_metrics(baseline_sessions, core_categories)
-        if base and total_active_sec > 0:
-            delta_active_min = int(round((total_active_sec - base["avg_active_sec"]) / 60.0))
-            delta_core_pct = round(core_ratio_pct - base["avg_core_pct"], 1)
-            delta_sw_pct = (
-                round(((switches_per_hour - base["avg_switches_per_hour"]) / base["avg_switches_per_hour"]) * 100, 1)
-                if base["avg_switches_per_hour"] > 0
-                else 0.0
-            )
-            parts = []
-            if abs(delta_active_min) >= 5:
-                parts.append(f"PC 작업 {'+' if delta_active_min > 0 else ''}{delta_active_min}분")
-            if abs(delta_core_pct) >= 2.0:
-                parts.append(f"핵심 업무 비중 {'+' if delta_core_pct > 0 else ''}{delta_core_pct}%p")
-            if abs(delta_sw_pct) >= 8.0:
-                parts.append(f"전환 빈도 {abs(delta_sw_pct):.0f}% {'증가' if delta_sw_pct > 0 else '감소'}")
-            summary_line = (
-                f"최근 {base['days_count']}일 평균 대비 " + (", ".join(parts) if parts else "비슷한 페이스를 유지했어요.")
-            )
-            comparison = {
-                **base,
-                "avg_active_text": format_duration_ko(base["avg_active_sec"]),
-                "delta_active_min": delta_active_min,
-                "delta_core_pct": delta_core_pct,
-                "delta_switches_pct": delta_sw_pct,
-                "summary_line": summary_line,
-            }
+    if baseline_sessions is not None and total_active_sec > 0:
+        if is_single_day:
+            base = _compute_baseline_metrics(baseline_sessions, core_categories)
+            if base:
+                delta_active_min = int(round((total_active_sec - base["avg_active_sec"]) / 60.0))
+                delta_core_pct = round(core_ratio_pct - base["avg_core_pct"], 1)
+                delta_sw_pct = (
+                    round(((switches_per_hour - base["avg_switches_per_hour"]) / base["avg_switches_per_hour"]) * 100, 1)
+                    if base["avg_switches_per_hour"] > 0
+                    else 0.0
+                )
+                parts = []
+                if abs(delta_active_min) >= 5:
+                    parts.append(f"PC 작업 {'+' if delta_active_min > 0 else ''}{delta_active_min}분")
+                if abs(delta_core_pct) >= 2.0:
+                    parts.append(f"핵심 업무 비중 {'+' if delta_core_pct > 0 else ''}{delta_core_pct}%p")
+                if abs(delta_sw_pct) >= 8.0:
+                    parts.append(f"전환 빈도 {abs(delta_sw_pct):.0f}% {'증가' if delta_sw_pct > 0 else '감소'}")
+                summary_line = (
+                    f"최근 {base['days_count']}일 평균 대비 " + (", ".join(parts) if parts else "비슷한 페이스를 유지했어요.")
+                )
+                comparison = {
+                    **base,
+                    "mode": "daily_avg",
+                    "avg_active_text": format_duration_ko(base["avg_active_sec"]),
+                    "delta_active_min": delta_active_min,
+                    "delta_core_pct": delta_core_pct,
+                    "delta_switches_pct": delta_sw_pct,
+                    "summary_line": summary_line,
+                }
+        else:
+            prev_active = [s for s in baseline_sessions if not s.get("is_idle")]
+            prev_total_sec = sum(int(s["duration_sec"]) for s in prev_active)
+            if prev_total_sec >= 600:
+                prev_core_sec = sum(int(s["duration_sec"]) for s in prev_active if s["category"] in core_categories)
+                prev_core_pct = round((prev_core_sec / prev_total_sec) * 100.0, 1)
+                prev_sw = 0
+                prev_k = None
+                for x in prev_active:
+                    k = (x["app_display"], x["category"])
+                    if prev_k is not None and k != prev_k:
+                        prev_sw += 1
+                    prev_k = k
+                prev_sph = round(prev_sw / max(0.25, prev_total_sec / 3600.0), 1)
+                delta_active_min = int(round((total_active_sec - prev_total_sec) / 60.0))
+                delta_core_pct = round(core_ratio_pct - prev_core_pct, 1)
+                delta_sw_pct = (
+                    round(((switches_per_hour - prev_sph) / prev_sph) * 100.0, 1)
+                    if prev_sph > 0
+                    else 0.0
+                )
+                parts = []
+                if abs(delta_active_min) >= 15:
+                    sign = "+" if delta_active_min > 0 else "-"
+                    parts.append(f"PC 작업 {sign}{format_duration_ko(abs(delta_active_min) * 60)}")
+                if abs(delta_core_pct) >= 2.0:
+                    parts.append(f"핵심 비중 {'+' if delta_core_pct > 0 else ''}{delta_core_pct}%p")
+                if abs(delta_sw_pct) >= 8.0:
+                    parts.append(f"전환 빈도 {abs(delta_sw_pct):.0f}% {'증가' if delta_sw_pct > 0 else '감소'}")
+                summary_line = (
+                    "직전 7일 대비 " + (", ".join(parts) if parts else "비슷한 주간 페이스를 유지했어요.")
+                )
+                comparison = {
+                    "mode": "weekly_prev",
+                    "prev_active_sec": prev_total_sec,
+                    "prev_active_text": format_duration_ko(prev_total_sec),
+                    "prev_core_pct": prev_core_pct,
+                    "prev_switches_per_hour": prev_sph,
+                    "delta_active_min": delta_active_min,
+                    "delta_core_pct": delta_core_pct,
+                    "delta_switches_pct": delta_sw_pct,
+                    "summary_line": summary_line,
+                }
 
     min_block_sec = 900 if total_active_sec >= 3600 else 180
     significant_blocks = []
@@ -991,7 +1036,21 @@ def build_worklog_draft(
             lines.append(f"{bullet} [{off.get('kind', '업무')}] {off.get('title', '')} ({int(off.get('minutes', 0))}분)")
         sec_idx += 1
 
-    # 5. 회고 및 차기 계획
+    # 5. 오늘의 핵심 할 일 체크리스트 (있을 경우)
+    tasks_list = list(ref.get("today_tasks") or [])
+    if tasks_list:
+        lines.append("")
+        lines.append(f"## {sec_idx}. 핵심 할 일 체크리스트" if is_md else f"■ {sec_idx}. 핵심 할 일 체크리스트")
+        for tk in tasks_list:
+            mark = "[x]" if tk.get("done") else "[ ]"
+            if is_md:
+                lines.append(f"- {mark} {tk.get('text', '')}")
+            else:
+                sym = "✓" if tk.get("done") else "□"
+                lines.append(f"  {sym} {tk.get('text', '')}")
+        sec_idx += 1
+
+    # 6. 회고 및 차기 계획
     if ref.get("done_well") or ref.get("tomorrow_first"):
         lines.append("")
         lines.append(f"## {sec_idx}. 회고 및 다음 업무 계획" if is_md else f"■ {sec_idx}. 회고 및 다음 업무 계획")

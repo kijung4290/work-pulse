@@ -603,6 +603,7 @@ def test_v131_previous_day_last_work_first_boot_briefing():
     assert r_rep2.json()["last_work_dismissed"] is True
 
 
+
 def test_v132_reliability_security_classification_and_updates():
     client = TestClient(app)
     from focus import FOCUS
@@ -733,6 +734,76 @@ def test_v132_reliability_security_classification_and_updates():
         assert "/SUPPRESSMSGBOXES" in launched_args[0]
         assert "/CLOSEAPPLICATIONS" in launched_args[0]
         assert "/WORKPULSEUPDATE=1" in launched_args[0]
+
+
+def test_v14_wave1_weekly_comparison_and_today_tasks_carryover():
+    client = TestClient(app)
+
+    # 1) 주간(최근 7일) vs 직전 7일 비교 검증
+    prev_w_day = "2026-11-10"
+    curr_w_day = "2026-11-17"
+    STORE.clear_date(prev_w_day)
+    STORE.clear_date(curr_w_day)
+    STORE.record_sample(
+        ts=datetime(2026, 11, 10, 10, 0, 0).timestamp(),
+        duration_sec=2400,
+        app_name="Hwp.exe",
+        app_display="한컴오피스 한글",
+        window_title="지난주_문서.hwpx",
+        work_item="지난주_문서.hwpx",
+        category="문서·기안 작성",
+    )
+    STORE.record_sample(
+        ts=datetime(2026, 11, 17, 10, 0, 0).timestamp(),
+        duration_sec=4800,
+        app_name="Hwp.exe",
+        app_display="한컴오피스 한글",
+        window_title="이번주_문서.hwpx",
+        work_item="이번주_문서.hwpx",
+        category="문서·기안 작성",
+    )
+    r_wk = client.get("/api/report?date=2026-11-18&scope=weekly")
+    assert r_wk.status_code == 200
+    comp = r_wk.json()["analysis"]["comparison"]
+    assert comp is not None
+    assert comp["mode"] == "weekly_prev"
+    assert "직전 7일 대비" in comp["summary_line"]
+
+    # 2) 오늘 핵심 할 일 체크리스트 저장 + 미완료 어제 이월 + 업무일지/메일 포함 확인
+    r_tasks = client.put(
+        "/api/reflection/2026-11-17/tasks",
+        json={
+            "tasks": [
+                {"id": "a1", "text": "예산 집행 검수 완료", "done": True},
+                {"id": "a2", "text": "월간 실적표 발송", "done": False},
+            ]
+        },
+    )
+    assert r_tasks.status_code == 200
+    assert len(r_tasks.json()["reflection"]["today_tasks"]) == 2
+
+    # 다음 날(11-18) 조회 시 미완료 1건 이월 후보 노출
+    r_next = client.get("/api/report?date=2026-11-18&scope=daily")
+    assert r_next.status_code == 200
+    co = r_next.json()["carryover"]
+    assert co is not None and co["count"] == 1
+    assert co["tasks"][0]["text"] == "월간 실적표 발송"
+
+    # 원클릭 이월 실행
+    r_do_co = client.post("/api/reflection/2026-11-18/carryover")
+    assert r_do_co.status_code == 200
+    assert r_do_co.json()["added"] == 1
+    assert any(t["text"] == "월간 실적표 발송" for t in r_do_co.json()["reflection"]["today_tasks"])
+
+    # 업무일지 초안 & 메일 미리보기에 할 일 체크리스트 반영 확인
+    r_wl = client.get("/api/export/worklog?date=2026-11-17&scope=daily&format=markdown")
+    assert r_wl.status_code == 200
+    assert "[x] 예산 집행 검수 완료" in r_wl.json()["content"]
+    assert "[ ] 월간 실적표 발송" in r_wl.json()["content"]
+
+    r_mail = client.get("/api/report/email-preview?date=2026-11-17&scope=daily")
+    assert r_mail.status_code == 200
+    assert "예산 집행 검수 완료" in r_mail.json()["html_body"]
 
 
 

@@ -163,6 +163,11 @@ class ActivityStore:
                 conn.execute(
                     "ALTER TABLE daily_reflections ADD COLUMN tomorrow_first_done INTEGER NOT NULL DEFAULT 0"
                 )
+            # v1.4.0 DB 자동 마이그레이션: today_tasks(오늘 핵심 할 일 체크리스트) 컬럼 누락 시 추가
+            if "today_tasks" not in ref_cols:
+                conn.execute(
+                    "ALTER TABLE daily_reflections ADD COLUMN today_tasks TEXT NOT NULL DEFAULT '[]'"
+                )
 
     def record_sample(
         self,
@@ -367,6 +372,24 @@ class ActivityStore:
 
     # --- 오늘의 셀프 회고 & 오프라인 업무 기록 & 아침 브리핑 ---
 
+    def _clean_tasks(self, tasks: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        cleaned: List[Dict[str, Any]] = []
+        for idx, item in enumerate(tasks or []):
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()[:140]
+            if not text:
+                continue
+            tid = str(item.get("id") or f"t{idx + 1}_{int(time.time() * 1000) % 100000}")[:32]
+            cleaned.append({
+                "id": tid,
+                "text": text,
+                "done": bool(item.get("done", False)),
+            })
+            if len(cleaned) >= 15:
+                break
+        return cleaned
+
     def _decode_reflection(self, date_str: str, row: Optional[sqlite3.Row]) -> Dict[str, Any]:
         if row is None:
             return {
@@ -376,6 +399,7 @@ class ActivityStore:
                 "tomorrow_first": "",
                 "tomorrow_first_done": False,
                 "offline_activities": [],
+                "today_tasks": [],
                 "updated_at": "",
             }
         try:
@@ -384,6 +408,13 @@ class ActivityStore:
                 offline = []
         except Exception:
             offline = []
+        try:
+            raw_tasks = row["today_tasks"] if "today_tasks" in row.keys() else "[]"
+            tasks = json.loads(raw_tasks or "[]")
+            if not isinstance(tasks, list):
+                tasks = []
+        except Exception:
+            tasks = []
         done_val = row["tomorrow_first_done"] if "tomorrow_first_done" in row.keys() else 0
         return {
             "date_str": row["date_str"],
@@ -392,6 +423,7 @@ class ActivityStore:
             "tomorrow_first": str(row["tomorrow_first"] or ""),
             "tomorrow_first_done": bool(done_val),
             "offline_activities": offline,
+            "today_tasks": tasks,
             "updated_at": str(row["updated_at"] or ""),
         }
 
@@ -399,7 +431,8 @@ class ActivityStore:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
+                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done,
+                       offline_activities, today_tasks, updated_at
                 FROM daily_reflections
                 WHERE date_str = ?
                 """,
@@ -411,7 +444,8 @@ class ActivityStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
+                SELECT date_str, mood, done_well, tomorrow_first, tomorrow_first_done,
+                       offline_activities, today_tasks, updated_at
                 FROM daily_reflections
                 WHERE date_str >= ? AND date_str <= ?
                 ORDER BY date_str DESC
@@ -468,6 +502,7 @@ class ActivityStore:
         tomorrow_first: str = "",
         offline_activities: Optional[List[Dict[str, Any]]] = None,
         tomorrow_first_done: Optional[bool] = None,
+        today_tasks: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         mood_val = max(0, min(5, int(mood or 0)))
         clean_offline: List[Dict[str, Any]] = []
@@ -483,7 +518,7 @@ class ActivityStore:
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT tomorrow_first, tomorrow_first_done FROM daily_reflections WHERE date_str = ?",
+                "SELECT tomorrow_first, tomorrow_first_done, today_tasks FROM daily_reflections WHERE date_str = ?",
                 (date_str,),
             ).fetchone()
             tf_clean = str(tomorrow_first or "").strip()[:800]
@@ -494,18 +529,27 @@ class ActivityStore:
             else:
                 done_int = 0
 
+            if today_tasks is not None:
+                tasks_json = json.dumps(self._clean_tasks(today_tasks), ensure_ascii=False)
+            elif existing is not None and existing["today_tasks"]:
+                tasks_json = str(existing["today_tasks"])
+            else:
+                tasks_json = "[]"
+
             conn.execute(
                 """
                 INSERT INTO daily_reflections (
-                    date_str, mood, done_well, tomorrow_first, tomorrow_first_done, offline_activities, updated_at
+                    date_str, mood, done_well, tomorrow_first, tomorrow_first_done,
+                    offline_activities, today_tasks, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date_str) DO UPDATE SET
                     mood = excluded.mood,
                     done_well = excluded.done_well,
                     tomorrow_first = excluded.tomorrow_first,
                     tomorrow_first_done = excluded.tomorrow_first_done,
                     offline_activities = excluded.offline_activities,
+                    today_tasks = excluded.today_tasks,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -515,10 +559,83 @@ class ActivityStore:
                     tf_clean,
                     done_int,
                     json.dumps(clean_offline, ensure_ascii=False),
+                    tasks_json,
                     now,
                 ),
             )
         return self.get_reflection(date_str)
+
+    def save_today_tasks(self, date_str: str, tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """다른 회고 필드는 유지하면서 해당 날짜의 오늘 할 일 체크리스트만 즉시 저장."""
+        ref = self.get_reflection(date_str)
+        return self.save_reflection(
+            date_str=date_str,
+            mood=ref.get("mood", 0),
+            done_well=ref.get("done_well", ""),
+            tomorrow_first=ref.get("tomorrow_first", ""),
+            offline_activities=ref.get("offline_activities", []),
+            tomorrow_first_done=ref.get("tomorrow_first_done", False),
+            today_tasks=tasks,
+        )
+
+    def get_pending_carryover_tasks(self, target_date: str, lookback_days: int = 7) -> Optional[Dict[str, Any]]:
+        """target_date 이전 최근 7일 내 미완료(done=False) 할 일이 있는 가장 최근 날짜 항목을 조회."""
+        try:
+            dt = datetime.strptime(target_date, "%Y-%m-%d")
+        except ValueError:
+            return None
+        min_date = (dt - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        today_ref = self.get_reflection(target_date)
+        existing_texts = {str(t.get("text") or "").strip() for t in (today_ref.get("today_tasks") or [])}
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_str, today_tasks
+                FROM daily_reflections
+                WHERE date_str < ? AND date_str >= ? AND today_tasks != '[]' AND today_tasks != ''
+                ORDER BY date_str DESC
+                LIMIT 7
+                """,
+                (target_date, min_date),
+            ).fetchall()
+            for r in rows:
+                try:
+                    tlist = json.loads(r["today_tasks"] or "[]")
+                except Exception:
+                    continue
+                pending = [
+                    t for t in tlist
+                    if isinstance(t, dict)
+                    and not t.get("done")
+                    and str(t.get("text") or "").strip()
+                    and str(t.get("text") or "").strip() not in existing_texts
+                ]
+                if pending:
+                    return {
+                        "source_date": r["date_str"],
+                        "count": len(pending),
+                        "tasks": pending[:10],
+                    }
+        return None
+
+    def carryover_tasks(self, target_date: str) -> Dict[str, Any]:
+        """어제(또는 직전 작업일)의 미완료 할 일을 오늘 체크리스트로 가져온다."""
+        pending_info = self.get_pending_carryover_tasks(target_date)
+        if not pending_info or not pending_info.get("tasks"):
+            return {"ok": True, "added": 0, "reflection": self.get_reflection(target_date)}
+        ref = self.get_reflection(target_date)
+        merged = list(ref.get("today_tasks") or [])
+        existing_texts = {str(t.get("text") or "").strip() for t in merged}
+        added = 0
+        for item in pending_info["tasks"]:
+            txt = str(item.get("text") or "").strip()
+            if txt and txt not in existing_texts and len(merged) < 15:
+                merged.append({"id": f"co_{int(time.time() * 1000) % 100000}_{added}", "text": txt, "done": False})
+                existing_texts.add(txt)
+                added += 1
+        saved = self.save_today_tasks(target_date, merged)
+        return {"ok": True, "added": added, "source_date": pending_info["source_date"], "reflection": saved}
 
     def append_offline_activity(
         self,
@@ -543,6 +660,7 @@ class ActivityStore:
             tomorrow_first=ref.get("tomorrow_first", ""),
             offline_activities=items,
             tomorrow_first_done=ref.get("tomorrow_first_done", False),
+            today_tasks=ref.get("today_tasks", []),
         )
 
     # --- 사용자 정의 분류 규칙 ---

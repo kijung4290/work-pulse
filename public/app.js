@@ -453,7 +453,7 @@
       renderMorningBrief(data.morning_brief);
       renderOverview(data.analysis);
       if (!(preserveDraft && state.reflectionDirty && state.reflectionDate === state.date)) {
-        renderReflection(data.reflection);
+        renderReflection(data.reflection, data.carryover);
       }
       if (!keepSelection) {
         renderTimeline(data.timeline);
@@ -731,14 +731,15 @@
     return Math.max(0, Number(v) || 0);
   }
 
-  // --- Reflection & Offline ---
-  function renderReflection(ref) {
-    const r = ref || { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [], updated_at: "" };
+  // --- Reflection, Today Tasks & Offline ---
+  function renderReflection(ref, carryover = null) {
+    const r = ref || { mood: 0, done_well: "", tomorrow_first: "", offline_activities: [], today_tasks: [], updated_at: "" };
     state.reflection = {
       mood: Number(r.mood || 0),
       done_well: r.done_well || "",
       tomorrow_first: r.tomorrow_first || "",
       offline_activities: Array.isArray(r.offline_activities) ? [...r.offline_activities] : [],
+      today_tasks: Array.isArray(r.today_tasks) ? r.today_tasks.map((t) => ({ ...t })) : [],
     };
     state.reflectionDirty = false;
     state.reflectionDate = state.date;
@@ -748,7 +749,77 @@
     const stamp = $("#refSavedStamp");
     stamp.textContent = r.updated_at ? `저장됨 ${r.updated_at.slice(11, 16)}` : "";
     stamp.classList.remove("dirty");
+
+    const coBtn = $("#btnCarryoverTasks");
+    if (coBtn) {
+      if (carryover && carryover.count > 0) {
+        coBtn.textContent = `${carryover.source_date.slice(5)} 미완료 ${carryover.count}건 가져오기`;
+        coBtn.classList.remove("hidden");
+      } else {
+        coBtn.classList.add("hidden");
+      }
+    }
+
+    renderTodayTasks();
     renderOfflineChips();
+  }
+
+  function renderTodayTasks() {
+    const wrap = $("#todayTaskList");
+    const stats = $("#todayTaskStats");
+    if (!wrap) return;
+    const list = state.reflection.today_tasks || [];
+    const doneCount = list.filter((t) => t.done).length;
+    if (stats) {
+      stats.textContent = list.length ? `${doneCount}/${list.length} 완료` : "";
+    }
+    if (!list.length) {
+      wrap.innerHTML = '<span class="card-sub">오늘 꼭 마칠 핵심 할 일을 2~3개 적어두면 업무일지·메일에도 함께 정리됩니다.</span>';
+      return;
+    }
+    wrap.innerHTML = list.map((t, idx) => `
+      <div class="task-item ${t.done ? "done" : ""}">
+        <label>
+          <input type="checkbox" class="chk-today-task" data-idx="${idx}" ${t.done ? "checked" : ""}>
+          <span>${esc(t.text)}</span>
+        </label>
+        <button type="button" class="btn-link-xs btn-del-task" data-idx="${idx}" aria-label="삭제">×</button>
+      </div>
+    `).join("");
+
+    $$(".chk-today-task").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const i = Number(chk.dataset.idx);
+        if (state.reflection.today_tasks[i]) {
+          state.reflection.today_tasks[i].done = chk.checked;
+          renderTodayTasks();
+          await persistTodayTasks();
+        }
+      });
+    });
+
+    $$(".btn-del-task").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.reflection.today_tasks.splice(Number(btn.dataset.idx), 1);
+        renderTodayTasks();
+        await persistTodayTasks();
+      });
+    });
+  }
+
+  async function persistTodayTasks() {
+    try {
+      const res = await api(`/api/reflection/${encodeURIComponent(state.date)}/tasks`, {
+        method: "PUT",
+        body: JSON.stringify({ tasks: state.reflection.today_tasks || [] }),
+      });
+      if (res.reflection?.today_tasks) {
+        state.reflection.today_tasks = res.reflection.today_tasks;
+        renderTodayTasks();
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
   }
 
   function renderOfflineChips() {
@@ -2188,6 +2259,208 @@
     showToast("워크펄스를 종료합니다…");
   });
 
+  // --- Today Tasks Add & Carryover ---
+  async function addTodayTaskFromInput() {
+    const inp = $("#todayTaskInput");
+    const txt = (inp?.value || "").trim();
+    if (!txt) return;
+    if (!Array.isArray(state.reflection.today_tasks)) state.reflection.today_tasks = [];
+    state.reflection.today_tasks.push({ id: `t_${Date.now()}`, text: txt, done: false });
+    inp.value = "";
+    renderTodayTasks();
+    await persistTodayTasks();
+  }
+
+  $("#btnAddTodayTask").addEventListener("click", addTodayTaskFromInput);
+  $("#todayTaskInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addTodayTaskFromInput();
+    }
+  });
+  $("#btnCarryoverTasks").addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/reflection/${encodeURIComponent(state.date)}/carryover`, { method: "POST" });
+      showToast(res.added > 0 ? `미완료 할 일 ${res.added}건을 오늘 목록으로 가져왔어요.` : "가져올 미완료 할 일이 없습니다.");
+      await loadReport();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // --- Ctrl+K Quick Command Palette & Global Shortcuts ---
+  let cmdActiveIdx = 0;
+  function getCommandItems() {
+    const isDark = document.documentElement.dataset.theme === "dark";
+    return [
+      { title: "오늘 돌아보기", sub: "화면 전환 · 단축키 1", keys: "overview 홈 대시보드", run: () => switchView("overview") },
+      { title: "달력 · 일기록", sub: "화면 전환 · 단축키 2", keys: "calendar trends 달력 일기 월간", run: () => switchView("trends") },
+      { title: "내 기록 · 타임라인", sub: "화면 전환 · 단축키 3", keys: "timeline 타임라인 로그", run: () => switchView("timeline") },
+      { title: "메일 회고 받기", sub: "화면 전환 · 단축키 4", keys: "mail 이메일 예약", run: () => switchView("mail") },
+      { title: "목표 · 환경설정", sub: "화면 전환 · 단축키 5", keys: "settings 설정 태그 백업", run: () => switchView("settings") },
+      { title: "25분 집중 세션 시작", sub: "딥워크 포모도로 타이머", keys: "focus 집중 25 딥워크", run: () => startFocus(25) },
+      { title: "50분 딥워크 시작", sub: "긴 집중 세션 타이머", keys: "focus 집중 50 딥워크", run: () => startFocus(50) },
+      {
+        title: "업무일지 초안 열기",
+        sub: "한글·워드 텍스트 / Markdown 복사",
+        keys: "worklog 업무일지 보고서 초안 복사",
+        run: async () => {
+          $("#worklogModal").classList.remove("hidden");
+          await loadWorklogDraft(state.worklogFormat);
+        },
+      },
+      {
+        title: "오늘의 셀프 회고 적기",
+        sub: "회고 카드로 바로 이동",
+        keys: "reflection 회고 일기 메모",
+        run: () => {
+          switchView("overview");
+          $("#reflectionCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          setTimeout(() => $("#refDoneWell")?.focus(), 250);
+        },
+      },
+      {
+        title: "30분만 기록 일시정지",
+        sub: "30분 후 자동 재개",
+        keys: "pause 멈춤 일시정지 30",
+        run: () => $('[data-pause-min="30"]')?.click(),
+      },
+      {
+        title: isDark ? "라이트 모드로 전환" : "다크 모드로 전환",
+        sub: "화면 테마 변경",
+        keys: "theme dark light 다크 라이트 테마",
+        run: () => saveThemePref(isDark ? "light" : "dark"),
+      },
+      {
+        title: "오늘 날짜로 이동",
+        sub: "단축키 T",
+        keys: "today 오늘",
+        run: () => { if (state.today) setDateAndReload(state.today); },
+      },
+      {
+        title: "CSV 기록 내보내기",
+        sub: "현재 기간 활동 로그 다운로드",
+        keys: "csv export 엑셀 내보내기",
+        run: () => {
+          window.location.href = `/api/export/csv?date=${encodeURIComponent(state.date)}&scope=${encodeURIComponent(state.scope)}`;
+        },
+      },
+      {
+        title: "지금 내 메일로 회고 받기",
+        sub: "설정된 메일로 즉시 발송",
+        keys: "send mail 발송 메일",
+        run: () => triggerSendNow(state.scope),
+      },
+    ];
+  }
+
+  let cmdFiltered = [];
+  function renderCmdPalette(query = "") {
+    const q = (query || "").trim().toLowerCase();
+    const all = getCommandItems();
+    cmdFiltered = q
+      ? all.filter((c) => `${c.title} ${c.sub} ${c.keys}`.toLowerCase().includes(q))
+      : all;
+    if (cmdActiveIdx >= cmdFiltered.length) cmdActiveIdx = 0;
+
+    const wrap = $("#cmdPaletteList");
+    if (!cmdFiltered.length) {
+      wrap.innerHTML = '<div class="empty-state">일치하는 빠른 명령이 없습니다.</div>';
+      return;
+    }
+    wrap.innerHTML = cmdFiltered.map((c, i) => `
+      <button type="button" class="cmd-item ${i === cmdActiveIdx ? "active" : ""}" data-cmd-idx="${i}">
+        <span>${esc(c.title)}</span>
+        <span class="cmd-item-sub">${esc(c.sub)}</span>
+      </button>
+    `).join("");
+
+    $$("[data-cmd-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = cmdFiltered[Number(btn.dataset.cmdIdx)];
+        closeAllModals();
+        if (item) item.run();
+      });
+    });
+  }
+
+  function openCmdPalette() {
+    cmdActiveIdx = 0;
+    const modal = $("#cmdPaletteModal");
+    modal.classList.remove("hidden");
+    const inp = $("#cmdPaletteInput");
+    inp.value = "";
+    renderCmdPalette("");
+    setTimeout(() => inp.focus(), 30);
+  }
+
+  function closeAllModals() {
+    ["#cmdPaletteModal", "#ruleModal", "#focusModal", "#worklogModal"].forEach((sel) => {
+      $(sel)?.classList.add("hidden");
+    });
+  }
+
+  $("#btnOpenCmdPalette").addEventListener("click", openCmdPalette);
+  $("#cmdPaletteModal").addEventListener("click", (e) => {
+    if (e.target === $("#cmdPaletteModal")) closeAllModals();
+  });
+  $("#cmdPaletteInput").addEventListener("input", (e) => {
+    cmdActiveIdx = 0;
+    renderCmdPalette(e.target.value);
+  });
+  $("#cmdPaletteInput").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (cmdFiltered.length) {
+        cmdActiveIdx = (cmdActiveIdx + 1) % cmdFiltered.length;
+        renderCmdPalette($("#cmdPaletteInput").value);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (cmdFiltered.length) {
+        cmdActiveIdx = (cmdActiveIdx - 1 + cmdFiltered.length) % cmdFiltered.length;
+        renderCmdPalette($("#cmdPaletteInput").value);
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const item = cmdFiltered[cmdActiveIdx];
+      closeAllModals();
+      if (item) item.run();
+    } else if (e.key === "Escape") {
+      closeAllModals();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if ($("#cmdPaletteModal").classList.contains("hidden")) openCmdPalette();
+      else closeAllModals();
+      return;
+    }
+    if (e.key === "Escape") {
+      closeAllModals();
+      return;
+    }
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    if (["input", "textarea", "select"].includes(tag) || e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
+    const views = ["overview", "trends", "timeline", "mail", "settings"];
+    if (e.key >= "1" && e.key <= "5") {
+      switchView(views[Number(e.key) - 1]);
+    } else if (e.key === "ArrowLeft") {
+      if (state.view === "trends") $("#btnPrevMonth")?.click();
+      else $("#btnPrevDay")?.click();
+    } else if (e.key === "ArrowRight") {
+      if (state.view === "trends") $("#btnNextMonth")?.click();
+      else $("#btnNextDay")?.click();
+    } else if (e.key.toLowerCase() === "t") {
+      if (state.view === "trends") $("#btnThisMonth")?.click();
+      else $("#btnToday")?.click();
+    }
+  });
+
   async function boot() {
     await refreshStatus();
     await loadSettings();
@@ -2210,7 +2483,7 @@
     setInterval(() => {
       if (state.view === "overview" || state.view === "timeline") {
         const activeId = document.activeElement?.id || "";
-        if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle"].includes(activeId)) {
+        if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle", "todayTaskInput"].includes(activeId)) {
           loadReport({ preserveDraft: true });
         }
       }

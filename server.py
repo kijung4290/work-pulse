@@ -202,6 +202,7 @@ def api_report(
     morning_brief = STORE.get_latest_morning_brief(target) if scope == "daily" else None
     last_work = STORE.get_last_work_summary(target) if scope == "daily" else None
     last_work_dismissed = TRACKER.is_last_work_dismissed(target) if scope == "daily" else False
+    carryover = STORE.get_pending_carryover_tasks(target) if scope == "daily" else None
     focus_sessions = STORE.list_focus_sessions(analysis["start_date"], analysis["end_date"])
 
     return {
@@ -212,6 +213,7 @@ def api_report(
         "morning_brief": morning_brief,
         "last_work": last_work,
         "last_work_dismissed": last_work_dismissed,
+        "carryover": carryover,
         "focus_sessions": focus_sessions,
         "timeline": timeline,
         "available_dates": STORE.get_available_dates(limit=90),
@@ -290,6 +292,11 @@ class ReflectionReq(BaseModel):
     done_well: str = ""
     tomorrow_first: str = ""
     offline_activities: list[Dict[str, Any]] = []
+    today_tasks: Optional[list[Dict[str, Any]]] = None
+
+
+class TodayTasksReq(BaseModel):
+    tasks: list[Dict[str, Any]] = []
 
 
 class NextActionDoneReq(BaseModel):
@@ -309,10 +316,22 @@ def api_save_reflection(date_str: str, body: ReflectionReq) -> Dict[str, Any]:
         done_well=body.done_well,
         tomorrow_first=body.tomorrow_first,
         offline_activities=body.offline_activities,
+        today_tasks=body.today_tasks,
     )
     if body.done_well or body.mood > 0:
         SCHEDULER.dismiss_reflection_reminder()
     return {"ok": True, "reflection": saved}
+
+
+@app.put("/api/reflection/{date_str}/tasks")
+def api_save_today_tasks(date_str: str, body: TodayTasksReq) -> Dict[str, Any]:
+    saved = STORE.save_today_tasks(date_str, body.tasks)
+    return {"ok": True, "reflection": saved}
+
+
+@app.post("/api/reflection/{date_str}/carryover")
+def api_carryover_tasks(date_str: str) -> Dict[str, Any]:
+    return STORE.carryover_tasks(date_str)
 
 
 @app.post("/api/reflection/{source_date}/next-action-done")
