@@ -1834,18 +1834,11 @@
     if (printView) printView.textContent = $("#worklogContent").value;
   });
 
-  // Modal Escape key & backdrop click close
+  // Modal backdrop click close (Escape key handled centrally by closeAllModals)
   ["#ruleModal", "#focusModal", "#worklogModal"].forEach((sel) => {
     const backdrop = $(sel);
     backdrop?.addEventListener("click", (e) => {
       if (e.target === backdrop) backdrop.classList.add("hidden");
-    });
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    ["#ruleModal", "#focusModal", "#worklogModal"].forEach((sel) => {
-      const el = $(sel);
-      if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
     });
   });
 
@@ -2834,7 +2827,7 @@
     setInterval(() => {
       if (state.view === "overview" || state.view === "timeline") {
         const activeId = document.activeElement?.id || "";
-        if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle", "todayTaskInput"].includes(activeId)) {
+        if (!["refDoneWell", "refTomorrowFirst", "offTitle", "idleCustomTitle", "todayTaskInput", "timelineSearch"].includes(activeId)) {
           loadReport({ preserveDraft: true });
         }
       }

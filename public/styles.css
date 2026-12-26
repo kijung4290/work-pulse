@@ -2797,3 +2797,41 @@ html, body {
   }
 }
 
+/* Wave 4 (v1.4.0): Dark Mode Contrast, Accessibility Focus Rings & Responsive Polish */
+[data-theme="dark"] .diary-feed-next,
+[data-theme="dark"] .focus-badge.done {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6EE7B7;
+}
+
+[data-theme="dark"] .task-item:hover,
+[data-theme="dark"] .diary-feed-card:hover,
+[data-theme="dark"] .focus-hist-item:hover,
+[data-theme="dark"] .interruption-item:hover {
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .cmd-modal {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1220px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .topbar-actions {
+    flex-wrap: wrap;
+  }
+}
+
+

@@ -994,3 +994,27 @@ def test_v14_wave3_midnight_split_reflection_search_print_report_and_vacuum():
     assert vac["after_bytes"] > 0
     assert vac["stats"]["total_sessions"] >= 2
 
+
+def test_v14_wave4_csrf_protection_and_release_consistency():
+    from updates import VERSION
+
+    client = TestClient(app)
+
+    # 1) 버전 정합성 확인 (updates.py == /api/status == index.html 치환)
+    assert VERSION == "1.4.0"
+    r_st = client.get("/api/status")
+    assert r_st.status_code == 200
+    assert r_st.json()["version"] == "1.4.0"
+    r_idx = client.get("/")
+    assert r_idx.status_code == 200
+    assert "v1.4.0" in r_idx.text
+    assert "__VERSION__" not in r_idx.text
+
+    # 2) Wave 1~3 신규 변경 API들도 외부 출처(CSRF) 요청을 모두 403으로 차단
+    evil = {"Origin": "https://evil.example"}
+    assert client.put("/api/reflection/2026-11-20/tasks", json={"tasks": []}, headers=evil).status_code == 403
+    assert client.post("/api/reflection/2026-11-20/carryover", headers=evil).status_code == 403
+    assert client.delete("/api/focus/999999", headers=evil).status_code == 403
+    assert client.post("/api/system/vacuum", headers=evil).status_code == 403
+
+
