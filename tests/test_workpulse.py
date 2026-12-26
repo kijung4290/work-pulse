@@ -723,5 +723,16 @@ def test_v132_reliability_security_classification_and_updates():
     removed = cleanup_stale_installers(max_age_sec=3600)
     assert removed >= 1 and not stale.exists()
 
+    # 8) 무음 자동 업데이트 실행 시 AppMutex 해제 및 무인 설치 플래그 확인
+    launched_args = []
+    with patch("updates.release_app_mutex") as mock_rel_mutex, \
+         patch("updates.subprocess.Popen", side_effect=lambda args, **kw: launched_args.append(args)):
+        upd_mod.launch_silent_update(Path("C:/Temp/WorkPulse-Setup-1.3.3-x64.exe"))
+        assert mock_rel_mutex.call_count == 1
+        assert "/VERYSILENT" in launched_args[0]
+        assert "/SUPPRESSMSGBOXES" in launched_args[0]
+        assert "/CLOSEAPPLICATIONS" in launched_args[0]
+        assert "/WORKPULSEUPDATE=1" in launched_args[0]
+
 
 

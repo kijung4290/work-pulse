@@ -26,7 +26,7 @@ from scheduler import SCHEDULER
 from server import app
 from tracker import TRACKER
 from tray import TrayController
-from updates import UPDATER
+from updates import UPDATER, acquire_app_mutex
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("WORKPULSE_PORT", str(DEFAULT_PORT)))
@@ -61,13 +61,7 @@ def _open_app_window(url: str) -> None:
 
 
 def _acquire_windows_mutex() -> None:
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        ctypes.windll.kernel32.CreateMutexW(None, False, "WorkPulseDesktopAppMutex")
-    except Exception:
-        pass
+    acquire_app_mutex()
 
 
 def main() -> None:

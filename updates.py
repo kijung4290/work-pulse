@@ -23,7 +23,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
+APP_MUTEX_NAME = "WorkPulseDesktopAppMutex"
 REPOSITORY = os.environ.get("WORKPULSE_REPO", "kijung4290/work-pulse")
 API_BASE = f"https://api.github.com/repos/{REPOSITORY}"
 SITE_BASE = f"https://github.com/{REPOSITORY}"
@@ -31,6 +32,45 @@ MAX_INSTALLER_BYTES = 250 * 1024 * 1024
 _ETAG_LOCK = threading.Lock()
 _LAST_ETAG: Optional[str] = None
 _LAST_RELEASE_PAYLOAD: Optional[Dict[str, Any]] = None
+_MUTEX_LOCK = threading.Lock()
+_MUTEX_HANDLE: Optional[int] = None
+
+
+def acquire_app_mutex() -> None:
+    """Inno Setup AppMutex 감지를 위해 Windows 네임드 뮤텍스를 획득한다."""
+    global _MUTEX_HANDLE
+    if sys.platform != "win32":
+        return
+    with _MUTEX_LOCK:
+        if _MUTEX_HANDLE:
+            return
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            handle = kernel32.CreateMutexW(None, False, APP_MUTEX_NAME)
+            if handle:
+                _MUTEX_HANDLE = int(handle)
+        except Exception:
+            pass
+
+
+def release_app_mutex() -> None:
+    """무음 업데이트 설치기 실행 직전 AppMutex를 해제해 '실행 중 감지' 모달 차단을 방지한다."""
+    global _MUTEX_HANDLE
+    if sys.platform != "win32":
+        return
+    with _MUTEX_LOCK:
+        handle = _MUTEX_HANDLE
+        _MUTEX_HANDLE = None
+    if handle:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_bool
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        except Exception:
+            pass
 RELEASE_HOSTS = {
     "github.com",
     "api.github.com",
@@ -217,7 +257,17 @@ def download_installer(release: ReleaseInfo, on_progress=None) -> Path:
 
 
 def launch_silent_update(installer_path: Path) -> None:
-    args = [str(installer_path), "/SILENT", "/NORESTART", "/WORKPULSEUPDATE=1"]
+    # 설치기가 AppMutex를 감지해 대화상자로 멈추지 않도록 먼저 뮤텍스를 해제한다.
+    release_app_mutex()
+    args = [
+        str(installer_path),
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/CLOSEAPPLICATIONS",
+        "/FORCECLOSEAPPLICATIONS",
+        "/NORESTART",
+        "/WORKPULSEUPDATE=1",
+    ]
     bundle = getattr(sys, "_MEIPASS", None)
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
     if bundle:
@@ -417,7 +467,7 @@ class UpdateManager:
                     self.state["progress"] = 100
                     self.state["status_text"] = f"v{rel.version} 설치 시작 중… 곧 앱이 재시작됩니다."
                 launch_silent_update(installer)
-                time.sleep(1.5)
+                time.sleep(0.25)
                 os._exit(0)
             except Exception as exc:
                 with self._lock:
